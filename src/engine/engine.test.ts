@@ -8,7 +8,7 @@ import { compose, toSource, toTex, trackCode } from './symbolic';
 import { compileGraph, euclid, evalCurve, NODE_DEFS, parseCurve } from './graph';
 import { docFor } from './nodeDocs';
 import { exportMidi, collectNotes, simplifyCurve, CURVE_TOLERANCE } from './midi';
-import { groupRuns, patternBeats, songWindows, stretchOf } from './project';
+import { groupRuns, isDrum, patternBeats, songWindows, stretchOf } from './project';
 import { degreeToMidi, SCALES, valueToMidi } from './music';
 import { CHANNEL_PALETTE, KITS, PRESETS, defaultProject, pickColor, trackFromPreset, trackFromTemplate, voicedInversion, voicedPitch, wire, type Preset } from './presets';
 
@@ -1761,8 +1761,8 @@ describe('the rhythm kits', () => {
   it('one kit per style, each in its own group (the MPE section kits share theirs), and every channel plays', () => {
     const groups = KITS.filter((k) => k.group !== 'epic').map((k) => k.group);
     expect(new Set(groups).size).toBe(groups.length);
-    expect(KITS).toHaveLength(12);
-    expect(KITS.filter((k) => k.group === 'epic')).toHaveLength(3);
+    expect(KITS).toHaveLength(15);
+    expect(KITS.filter((k) => k.group === 'epic')).toHaveLength(6);
     for (const kit of KITS) {
       const song = { ...SONG_DEFAULTS, ...kit.song };
       kit.tracks.forEach((t, i) => {
@@ -2036,6 +2036,17 @@ describe('MPE: tone(), slide, and the fat synths', () => {
     for (const mode of ['standard', 'mpe'] as const) {
       expect(cc74(exportMidi({ ...defaultProject(), song, tracks: [glide] }, undefined, mode)), `glide ${mode}`).toBeGreaterThan(3);
       expect(cc74(exportMidi({ ...defaultProject(), song, tracks: [notes] }, undefined, mode)), `notes ${mode}`).toBeGreaterThan(3);
+    }
+  });
+  it('each MPE kit has a version without percussion: the same melodic channels, no drums', () => {
+    for (const id of ['titanrising', 'supernova', 'midnightdrive']) {
+      const full = KITS.find((k) => k.id === id)!;
+      const bare = KITS.find((k) => k.id === `${id}-nodrums`)!;
+      expect(bare.group).toBe('epic');
+      expect(bare.song).toEqual(full.song);
+      expect(bare.tracks.some((t) => isDrum(t.waveform!)), id).toBe(false);
+      expect(bare.tracks.map((t) => t.name)).toEqual(full.tracks.filter((t) => !isDrum(t.waveform!)).map((t) => t.name));
+      expect(bare.tracks.length, id).toBeGreaterThanOrEqual(5);
     }
   });
   it('every MPE preset moves inside its notes, and the section kits give each voice its own', () => {

@@ -3,7 +3,7 @@ import { NODE_DEFS, type GEdge, type GNode, type Graph, type NodeData } from './
 import { DEFAULT_PITCH_RANGE, type PitchMode } from './music';
 import type { SynthParams } from './synth';
 import { WAVE_VOICES } from './timbre';
-import { CHANNEL_COLORS, CHANNEL_COLORS_WIDE, TRACK_DEFAULTS, type DrumVoice, type Project, type Song, type Track, type Waveform } from './project';
+import { CHANNEL_COLORS, CHANNEL_COLORS_WIDE, TRACK_DEFAULTS, isDrum, type DrumVoice, type Project, type Song, type Track, type Waveform } from './project';
 
 export const TRACK_COLORS = CHANNEL_COLORS;
 
@@ -1257,7 +1257,7 @@ function driveBrass(i: number): Template & { name: string } {
  * ninths and thirteenths, and every sound is shaped — drum tone, decay and drive, filters and
  * envelopes, the Sonic Menagerie voices.
  */
-export const KITS: Kit[] = [
+const STYLE_KITS: Kit[] = [
   // ---------- Hip-hop & lo-fi ----------
   {
     id: 'dustyfingers',
@@ -1601,6 +1601,31 @@ export const KITS: Kit[] = [
     ],
   },
 ];
+
+/** the MPE kits again with the percussion taken out: just the section, the bass and the leads */
+const DRUMLESS: Record<string, { name: string; description: string }> = {
+  titanrising: {
+    name: 'Titan Section',
+    description:
+      'Titan Rising with no percussion: 92 bpm in D minor, Dm–B♭–F–C two bars each. The four-voice brass-and-saw section glides into every chord, one voice per channel. Each voice has its own swell blooming from the bottom up, its own filter opening and a few cents of detune, and the top voice leans a step high and resolves. String spiccato drives underneath, over a sub.',
+  },
+  supernova: {
+    name: 'Supernova Chords',
+    description:
+      'Supernova with no percussion: 128 bpm in C, Am–F–C–G. Four supersaws hold the chord, one voice each, still pulsing on every beat with pressure. Each opens its filter on its own slow sine (8, 6, 4 and 3 beats), so the chord turns inside itself. An offbeat saw bass plucks with slide, a pluck arp opens across the loop, and the hook scoops into every note with blooming vibrato.',
+  },
+  midnightdrive: {
+    name: 'Midnight Brass',
+    description:
+      'Midnight Drive with no percussion: 100 bpm synthwave in E minor, Em–C–Am–D. A three-voice brass section fans in, each voice scooping up from a tone below just after the one beneath it, swelling and opening its filter in turn. A sixteenth octave bass plucks and brightens across the bar, and a saw lead sings over it with blooming vibrato.',
+  },
+};
+
+/** every kit, each MPE kit followed by its version without percussion */
+export const KITS: Kit[] = STYLE_KITS.flatMap((k) => {
+  const d = DRUMLESS[k.id];
+  return d ? [k, { ...k, ...d, id: `${k.id}-nodrums`, tracks: k.tracks.filter((t) => !t.waveform || !isDrum(t.waveform)) }] : [k];
+});
 
 let counter = 0;
 export const uid = (prefix = 'id') => `${prefix}_${Date.now().toString(36)}${(counter++).toString(36)}${Math.random().toString(36).slice(2, 5)}`;
