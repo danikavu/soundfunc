@@ -365,6 +365,8 @@ export interface Curve {
   midi: number[];
   velocity: number[];
   raw: number[];
+  /** a glide's slide (timbre, 0 → 1), only when Note Out's slide is wired */
+  slide?: number[];
 }
 
 export interface TrackRender {
@@ -483,6 +485,7 @@ export function renderTrack(track: Track, song: Song, loop = 0, withTraces = tru
   // continuous pass: n still ticks per step, but x and t flow between steps
   const res = hasOutput ? curveRes(track) : 1;
   const curve: Curve = { res, beat: [], midi: [], velocity: [], raw: [] };
+  if (glide && expression.slide) curve.slide = [];
   if (hasOutput) {
     for (let i = 0; i < track.steps * res; i++) {
       const u = i / res;
@@ -490,6 +493,7 @@ export function renderTrack(track: Track, song: Song, loop = 0, withTraces = tru
       const out = program.run(clock(u, u - Math.floor(u)))!;
       curve.beat.push(u * sb);
       curve.raw.push(out.pitch);
+      curve.slide?.push(clamp(out.slide, 0, 1));
       curve.velocity.push(clamp(out.velocity, 0, 1) * (glide && expression.pressure ? clamp(out.pressure, 0, 1) : 1));
       curve.midi.push(
         drum

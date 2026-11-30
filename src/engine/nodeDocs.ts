@@ -111,7 +111,7 @@ export const NODE_DOCS: Record<string, string> = {
   'output.inversion': 'inversion — lift the lowest chord notes an octave (0, 1, 2…) so the voicing changes shape',
   'output.bend': 'bend — semitones added to each note while it sounds, read continuously: scoops, falls, vibrato, 808 slides. Chords bend together. Exports as pitch bend (MIDI + automation)',
   'output.pressure': 'pressure — how hard each note is held, 0 … 1, while it sounds: swells and fades inside a note. Exports as channel pressure (MIDI + automation)',
-  'output.slide': 'slide — the timbre axis (CC74), 0 … 1, while each note sounds. SoundFunc’s own voices ignore it; many synths map CC74 to brightness',
+  'output.slide': 'slide — the timbre axis (CC74), 0 … 1, while each note sounds: SoundFunc’s voices move their filter with it (0.5 as patched, 0 three octaves darker, 1 three brighter), and most MPE synths map CC74 to brightness too. Glides follow it as well',
   'output.strum': 'strum — spread the chord’s notes in time, in steps (0.05 = a quick strum; negative strums downward)',
 };
 

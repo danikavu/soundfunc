@@ -153,6 +153,25 @@ function seq(i: number, base: number, len: number, ...chunks: number[]): number 
   return Math.floor(Math.abs(chunks[c]) / Math.pow(base, width - 1 - (k % w))) % base;
 }
 
+/**
+ * tone(h, i, size, L): the i-th note from the bottom (0 = lowest) of the `size`-note chord stacked
+ * in thirds on degree h, voice-led — every note of the chord closed inside one octave, degrees
+ * −2 … L−3, the same window the stock chords use. So when h changes, voice i only steps to the
+ * nearest note of the next chord: give each voice its own channel and they move like a section.
+ * i past the top climbs into the next octave (i = size is the lowest note an octave up); a
+ * negative i goes down.
+ */
+export function tone(h: number, i: number, size = 3, L = 7): number {
+  L = Math.max(1, Math.floor(L));
+  size = Math.max(1, Math.min(8, Math.floor(size)));
+  h = Math.round(h);
+  const notes: number[] = [];
+  for (let j = 0; j < size; j++) notes.push(-2 + mod(h + 2 * j + 2, L));
+  notes.sort((a, b) => a - b);
+  const k = Math.floor(i);
+  return notes[mod(k, size)] + Math.floor(k / size) * L;
+}
+
 export const FUNCTIONS: Record<string, { fn: (...a: number[]) => number; doc: string }> = {
   sin: { fn: Math.sin, doc: 'sine' },
   cos: { fn: Math.cos, doc: 'cosine' },
@@ -237,6 +256,7 @@ export const FUNCTIONS: Record<string, { fn: (...a: number[]) => number; doc: st
     doc: 'pick(i, a, b, c…) choose by index',
   },
   seq: { fn: seq, doc: 'seq(i, base, len, 0x2233…, …) a list packed as digits, read left to right' },
+  tone: { fn: (h, i, size = 3, L = 7) => tone(h, i, size, L), doc: 'tone(h, i, size, L) note i (0 = lowest) of the size-note chord on h, voice-led — one voice of a section' },
   every: { fn: (n, m, off = 0) => (mod(Math.floor(n) - Math.floor(off), Math.max(1, Math.floor(m))) === 0 ? 1 : 0), doc: 'every(n, m, offset) → 1 every m steps' },
   chance: { fn: (n, p, seed = 0) => (hash(n, seed) < p ? 1 : 0), doc: 'chance(n, p, seed) → 1 with probability p' },
   phase: { fn: (n, len) => (len ? mod(n, len) / len : 0), doc: 'phase(n, len) 0→1 ramp every len steps' },

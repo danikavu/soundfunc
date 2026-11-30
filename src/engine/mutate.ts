@@ -120,6 +120,8 @@ const ROLES: Record<string, (arg: number) => NumRole> = {
   pick: (i) => (i === 0 ? 'plain' : 'degree'),
   // the base and length hold the list together; the numbers are its notes, as digits
   seq: (i) => (i === 0 ? 'plain' : i < 3 ? 'fixed' : 'packed'),
+  // which voice of the chord, and how big the chord is: the shape of the section stays
+  tone: (i) => (i === 1 || i === 2 ? 'fixed' : 'plain'),
   every: (i) => (i === 1 ? 'period' : i === 2 ? 'degree' : 'plain'),
   phase: (i) => (i === 1 ? 'period' : 'plain'),
   decay: (i) => (i === 1 ? 'period' : 'plain'),

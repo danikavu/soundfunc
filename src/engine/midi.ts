@@ -65,6 +65,8 @@ export interface GlidePoint {
   beat: number;
   midi: number;
   velocity: number;
+  /** timbre (CC74), 0 → 1, when the glide's slide is wired */
+  slide?: number;
 }
 
 export interface ExportTrack {
@@ -92,7 +94,7 @@ export function collectNotes(project: Project): ExportTrack[] {
         if (isGlide) {
           r.curve.beat.forEach((b, i) => {
             const beat = k * len + b;
-            if (beat < w.to - 1e-9) glide.push({ beat: w.base + beat, midi: r.curve.midi[i], velocity: r.curve.velocity[i] });
+            if (beat < w.to - 1e-9) glide.push({ beat: w.base + beat, midi: r.curve.midi[i], velocity: r.curve.velocity[i], slide: r.curve.slide?.[i] });
           });
           continue;
         }
@@ -168,7 +170,9 @@ function glideEvents(points: GlidePoint[], ch: number, total: number, simplify: 
     base = -1;
   };
   // phrases: the stretches one note holds (between its note-on and note-off), each with its bend and expression samples
-  const phrases: { t: number[]; semis: number[]; expr: number[]; base: number; end: number | null }[] = [];
+  const phrases: { t: number[]; semis: number[]; expr: number[]; slide: number[]; base: number; end: number | null }[] = [];
+  const slides = points.some((p) => p.slide !== undefined && p.slide !== 0.5);
+  let lastSlide = NaN;
   let cur: (typeof phrases)[number] | null = null;
   for (const p of points) {
     const t = tick(p.beat);
@@ -179,10 +183,11 @@ function glideEvents(points: GlidePoint[], ch: number, total: number, simplify: 
     // retrigger when the slide wanders past the bend range
     // retrigger before the slide leaves the bend range (a new note starts within half a semitone of it)
     if (cur && Math.abs(p.midi - cur.base) > range - 0.5) (cur.end = t), (cur = null);
-    if (!cur) phrases.push((cur = { t: [], semis: [], expr: [], base: Math.round(p.midi), end: null }));
+    if (!cur) phrases.push((cur = { t: [], semis: [], expr: [], slide: [], base: Math.round(p.midi), end: null }));
     cur.t.push(t);
     cur.semis.push(p.midi - cur.base);
     cur.expr.push(p.velocity * 127);
+    cur.slide.push(p.slide ?? 0.5);
   }
   for (const ph of phrases) {
     base = ph.base;
@@ -208,6 +213,12 @@ function glideEvents(points: GlidePoint[], ch: number, total: number, simplify: 
       }
     }
     stats.kept += kept;
+    // the timbre axis (CC74), the same way MPE notes carry it
+    if (slides) {
+      const out = curveEvents(ph.t, ph.slide, EXPR_TOLERANCE.unit, simplify, unit127, (t, v) => slideEv(ch, 0.5)(t, v), stats, lastSlide);
+      if (out.length) lastSlide = out[out.length - 1].bytes[2];
+      evs.push(...out);
+    }
     off(ph.end ?? tick(total));
   }
   evs.push({ tick: tick(total), order: 0.5, bytes: [0xe0 | ch, 0, 64] }); // bend back to centre
@@ -320,7 +331,7 @@ function gliding(points: GlidePoint[], total: number, reach: number): ExprNote[]
     cur.at.push(t - cur.on);
     cur.bend.push(p.midi - cur.midi);
     cur.pressure.push(p.velocity);
-    cur.slide.push(0.5);
+    cur.slide.push(p.slide ?? 0.5);
   }
   return out;
 }

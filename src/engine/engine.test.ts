@@ -1758,10 +1758,11 @@ describe('stock voices', () => {
 });
 
 describe('the rhythm kits', () => {
-  it('one kit per style, each in its own group, and every channel plays', () => {
-    const groups = KITS.map((k) => k.group);
-    expect(new Set(groups).size).toBe(KITS.length);
-    expect(KITS).toHaveLength(9);
+  it('one kit per style, each in its own group (the MPE section kits share theirs), and every channel plays', () => {
+    const groups = KITS.filter((k) => k.group !== 'epic').map((k) => k.group);
+    expect(new Set(groups).size).toBe(groups.length);
+    expect(KITS).toHaveLength(12);
+    expect(KITS.filter((k) => k.group === 'epic')).toHaveLength(3);
     for (const kit of KITS) {
       const song = { ...SONG_DEFAULTS, ...kit.song };
       kit.tracks.forEach((t, i) => {
@@ -1991,5 +1992,71 @@ describe('groups of channels', () => {
     expect(p.tracks.map((x) => `${x.id}${x.group ?? ''}`)).toEqual(['ag', 'cg', 'b', 'd']);
     expect(p.groups!.map((g) => g.id)).toEqual(['g']);
     expect(groupRuns(p).map((r) => [r.group?.name ?? '-', r.tracks.length])).toEqual([['G', 2], ['-', 1], ['-', 1]]);
+  });
+});
+
+describe('MPE: tone(), slide, and the fat synths', () => {
+  const tone = (h: number, i: number, size = 3, L = 7) => compile(`tone(${h}, ${i}, ${size}, ${L})`, []).fn({});
+  it('tone(h, i, size) is the chord on h, closed in the octave from −2 and counted from the bottom', () => {
+    for (const L of [5, 7])
+      for (const size of [3, 4])
+        for (let h = -9; h <= 9; h++) {
+          const notes = Array.from({ length: size }, (_, i) => tone(h, i, size, L));
+          expect(notes, `${h}/${size}`).toEqual([...notes].sort((a, b) => a - b));
+          for (const v of notes) expect(v >= -2 && v < L - 2).toBe(true);
+          const want = Array.from({ length: size }, (_, j) => (((h + 2 * j) % L) + L) % L).sort();
+          expect(notes.map((v) => ((v % L) + L) % L).sort()).toEqual(want);
+          // past the top it climbs an octave, below the bottom it falls one
+          expect(tone(h, size, size, L)).toBe(notes[0] + L);
+          expect(tone(h, -1, size, L)).toBe(notes[size - 1] - L);
+        }
+  });
+  it('voice-leads: across i–VI–III–VII each of four voices moves by two degrees at most', () => {
+    const prog = [0, 5, 2, 6, 0];
+    for (let i = 0; i < 4; i++)
+      for (let c = 1; c < prog.length; c++) expect(Math.abs(tone(prog[c], i, 4) - tone(prog[c - 1], i, 4)), `voice ${i}`).toBeLessThanOrEqual(2);
+  });
+  it('slide reaches notes, glides and the MIDI file (CC74), MPE or not', () => {
+    const song = { ...defaultProject().song };
+    const g = wire({ p: ['expr', { formula: 'h' }], v: ['number', { value: 0.8 }], s: ['expr', { formula: 'x' }], out: ['output'] }, ['p.out>out.pitch', 'v.out>out.velocity', 's.out>out.slide']);
+    const notes = { ...trackFromTemplate({ graph: g, waveform: 'supersaw', steps: 8 }, 'n', 0) };
+    const r = renderTrack(notes, song);
+    expect(r.notes[3].expr?.slide[0]).toBeCloseTo(3 / 8, 2);
+    const glide = { ...notes, playMode: 'glide' as const };
+    const gr = renderTrack(glide, song);
+    expect(gr.curve.slide).toHaveLength(gr.curve.beat.length);
+    expect(gr.curve.slide![gr.curve.slide!.length - 1]).toBeGreaterThan(0.9);
+    // without slide wired, a glide carries none
+    expect(renderTrack({ ...glide, graph: wire({ p: ['expr', { formula: 'h' }], out: ['output'] }, ['p.out>out.pitch']) }, song).curve.slide).toBeUndefined();
+    const cc74 = (b: Uint8Array) => {
+      let c = 0;
+      for (let i = 0; i + 1 < b.length; i++) if ((b[i] & 0xf0) === 0xb0 && b[i + 1] === 74) c++;
+      return c;
+    };
+    for (const mode of ['standard', 'mpe'] as const) {
+      expect(cc74(exportMidi({ ...defaultProject(), song, tracks: [glide] }, undefined, mode)), `glide ${mode}`).toBeGreaterThan(3);
+      expect(cc74(exportMidi({ ...defaultProject(), song, tracks: [notes] }, undefined, mode)), `notes ${mode}`).toBeGreaterThan(3);
+    }
+  });
+  it('every MPE preset moves inside its notes, and the section kits give each voice its own', () => {
+    const mpe = PRESETS.filter((p) => p.group === 'mpe');
+    expect(mpe.length).toBeGreaterThanOrEqual(7);
+    const song = { ...defaultProject().song };
+    for (const p of mpe) {
+      const r = renderTrack(trackFromPreset(p, 0), song);
+      expect(r.errors.size, p.id).toBe(0);
+      const e = r.notes.find((n) => n.expr)?.expr;
+      expect(e, p.id).toBeDefined();
+      const moves = (a: number[]) => Math.max(...a) - Math.min(...a) > 0.05;
+      expect(moves(e!.bend) || moves(e!.pressure) || moves(e!.slide), p.id).toBe(true);
+    }
+    for (const kit of KITS.filter((k) => k.group === 'epic')) {
+      const ksong = { ...SONG_DEFAULTS, ...kit.song };
+      const voices = kit.tracks.filter((t) => /·/.test(t.name)).map((t, i) => renderTrack(trackFromTemplate(t, t.name, i), ksong));
+      expect(voices.length, kit.id).toBeGreaterThanOrEqual(3);
+      // one voice of the chord each: at any moment they play different notes
+      const at = (r: (typeof voices)[number]) => (r.notes.length ? r.notes[0].midi : r.curve.midi[0]);
+      expect(new Set(voices.map(at)).size, kit.id).toBe(voices.length);
+    }
   });
 });
