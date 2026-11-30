@@ -1,22 +1,68 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { create } from 'zustand';
-import { IMPORT_DEFAULTS, ROLES, barsOf, drumChannelName, midiToFunctions, parseMidi, partColor, type Feel, type MidiFileData, type Role } from '../engine/midiImport';
+import { IMPORT_DEFAULTS, ROLES, barsOf, drumChannelName, midiToFunctions, parseMidi, partColor, type Feel, type ImportOptions, type MidiFileData, type Role } from '../engine/midiImport';
 import { voiceLabel, type Waveform } from '../engine/project';
 import { useStore } from '../state/store';
 import { toast } from './TopBar';
 import { Icon, Seg } from './ui';
 
-/** the MIDI file waiting to be planted, and whether a file is being dragged over the window */
-export const useMidiImport = create<{ file: { name: string; data: MidiFileData } | null; dragging: boolean }>(() => ({ file: null, dragging: false }));
+/** the MIDI file waiting to be planted (with its fingerprint), and whether a file is being dragged over the window */
+type OpenFile = { name: string; data: MidiFileData; key: string };
+export const useMidiImport = create<{ file: OpenFile | null; dragging: boolean }>(() => ({ file: null, dragging: false }));
+
+/** a file's fingerprint: its bytes (FNV-1a, two ways, and its length), so the same file is known under any name */
+function fingerprint(bytes: Uint8Array): string {
+  let a = 0x811c9dc5, b = 0x01000193 ^ bytes.length;
+  for (let i = 0; i < bytes.length; i++) {
+    a = Math.imul(a ^ bytes[i], 0x01000193);
+    b = Math.imul(b ^ bytes[bytes.length - 1 - i], 0x5bd1e995);
+  }
+  return `${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}${bytes.length.toString(36)}`;
+}
+
+/**
+ * How each file was last brought in — the options, the stretch chosen and its snap, the channels left
+ * out, the song's tempo & key or not — so opening the same file again picks up where it was left.
+ * Kept for the most recent files only.
+ */
+interface Remembered {
+  opts: ImportOptions;
+  range: [number, number] | null;
+  snap: Snap;
+  skip: string[];
+  adoptSong: boolean;
+  at: number;
+}
+const MEMORY = 'sf.midiImports';
+const KEEP = 40;
+function recall(key: string): Remembered | null {
+  try {
+    const all = JSON.parse(localStorage.getItem(MEMORY) ?? '{}') as Record<string, Remembered>;
+    return all[key] ?? null;
+  } catch {
+    return null;
+  }
+}
+function remember(key: string, r: Omit<Remembered, 'at'>) {
+  try {
+    const all = JSON.parse(localStorage.getItem(MEMORY) ?? '{}') as Record<string, Remembered>;
+    all[key] = { ...r, at: Date.now() };
+    const keep = Object.entries(all).sort((x, y) => y[1].at - x[1].at).slice(0, KEEP);
+    localStorage.setItem(MEMORY, JSON.stringify(Object.fromEntries(keep)));
+  } catch {
+    // storage full or off: it is only a convenience
+  }
+}
 
 export const isMidiFile = (f: File) => /\.(mid|midi|smf)$/i.test(f.name) || f.type === 'audio/midi' || f.type === 'audio/x-midi';
 
 /** read a MIDI file and open the import sheet on it */
 export async function openMidiFile(f: File) {
   try {
-    const data = parseMidi(new Uint8Array(await f.arrayBuffer()));
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    const data = parseMidi(bytes);
     if (!data.parts.length) return toast(`“${f.name}” has no notes in it`);
-    useMidiImport.setState({ file: { name: f.name, data } });
+    useMidiImport.setState({ file: { name: f.name, data, key: fingerprint(bytes) } });
   } catch (err) {
     toast(err instanceof Error ? `Couldn’t read “${f.name}” — ${err.message}` : `Couldn’t read “${f.name}”`);
   }
@@ -43,28 +89,33 @@ const beatsLabel = (beats: number) => (Math.abs(beats / 4 - Math.round(beats / 4
 /** MIDI → functions: what was found, what each channel becomes, and where it goes */
 export function MidiImportSheet() {
   const file = useMidiImport((s) => s.file);
+  // a sheet of its own for each file: it starts from how that file was last brought in
+  return file ? <MidiSheet key={file.key} file={file} /> : null;
+}
+
+function MidiSheet({ file }: { file: OpenFile }) {
   const plantImported = useStore((s) => s.plantImported);
   const songLength = useStore((s) => (s.project.song.lengthMode === 'free' ? null : s.project.song.lengthBeats));
-  const [opts, setOpts] = useState(IMPORT_DEFAULTS);
-  const fileBars = useMemo(() => (file ? barsOf(file.data) : 1), [file]);
+  const [last] = useState(() => recall(file.key));
+  const [opts, setOpts] = useState<ImportOptions>(() => ({ ...IMPORT_DEFAULTS, ...last?.opts }));
+  const fileBars = useMemo(() => barsOf(file.data), [file]);
   // nothing is worked out until you choose the stretch to bring in (in beats, on any grid division)
-  const [range, setRange] = useState<[number, number] | null>(null);
-  useEffect(() => setRange(null), [file]);
+  const [range, setRange] = useState<[number, number] | null>(() => last?.range ?? null);
+  const [snap, setSnap] = useState<Snap>(() => last?.snap ?? 'bar');
   // channels left out, by part and name — kept when the options re-make the channels
-  const [skip, setSkip] = useState<Set<string>>(new Set());
-  const [adoptSong, setAdoptSong] = useState(true);
+  const [skip, setSkip] = useState<Set<string>>(() => new Set(last?.skip ?? []));
+  const [adoptSong, setAdoptSong] = useState(() => last?.adoptSong ?? true);
   const close = () => useMidiImport.setState({ file: null });
+  // every choice is kept for this file as it is made
+  useEffect(() => remember(file.key, { opts, range, snap, skip: [...skip], adoptSong }), [file.key, opts, range, snap, skip, adoptSong]);
 
-  const result = useMemo(() => (file && range ? midiToFunctions(file.data, { ...opts, fromBeat: range[0], toBeat: range[1] }, file.name) : null), [file, opts, range]);
-  useEffect(() => setSkip(new Set()), [file]);
+  const result = useMemo(() => (range ? midiToFunctions(file.data, { ...opts, fromBeat: range[0], toBeat: range[1] }, file.name) : null), [file, opts, range]);
   useEffect(() => {
-    if (!file) return;
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close();
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [file]);
+  }, []);
 
-  if (!file) return null;
   const channels = result?.channels ?? [];
   const keyOf = (c: (typeof channels)[number]) => `${c.part}|${c.template.name}`;
   const chosen = channels.filter((c) => !skip.has(keyOf(c)));
@@ -156,7 +207,7 @@ export function MidiImportSheet() {
         </header>
 
         <div className="sheet-body">
-          <BarPicker data={file.data} bars={fileBars} range={range} onRange={setRange} dim={dim} dimKey={dimKey} />
+          <BarPicker data={file.data} bars={fileBars} range={range} onRange={setRange} snap={snap} onSnap={setSnap} dim={dim} dimKey={dimKey} />
           {!result && (
             <p className="midi-choose">
               <Icon name="info" size={13} /> Drag across the overview to choose the stretch to bring in — it snaps to the grid you pick (bars, beats, 1/8 or 1/16, or the notes themselves). Nothing is worked out until you do.
@@ -191,6 +242,18 @@ export function MidiImportSheet() {
               title="Keep chord parts together: the song keeps its key (a note outside it sounds exact through a semitone bend), chords are found chord by chord — stacks of thirds or fourths, octave doublings set aside, loosely played notes still one chord — and only what fits no chord goes to small extra lines. Off: a part is one chord channel only if every chord stacks in thirds, else every voice its own line."
             >
               Smart chords
+            </button>
+          </div>
+          {/* Lists: long whole-number lists packed as seq() digits — off, pick as ever */}
+          <div className="midi-options">
+            <span className="midi-option-label">Lists</span>
+            <button
+              className={`btn small ${opts.pack ? 'on' : ''}`}
+              aria-pressed={!!opts.pack}
+              onClick={() => setOpts((o) => ({ ...o, pack: !o.pack }))}
+              title="Write long lists of notes as packed digits — seq(n, 16, 344, 0x4556666665699, …) — read left to right, a digit a step, where that is shorter than pick(n, …). Steps that repeat in pairs (or fours…) are written once, the few odd ones patched. Every note stays exact; Mutate moves the digits as notes. Off: pick lists."
+            >
+              Packed
             </button>
           </div>
           {/* Math: the melodic lines' pitch as sums of sines — off, nothing else changes */}
@@ -362,10 +425,9 @@ const SNAP_BEATS: Record<Exclude<Snap, 'note'>, number> = { bar: 4, beat: 1, eig
  * across it; the ends snap to the grid you pick (bars, beats, 1/8, 1/16) or to the notes'
  * own starts, so a part that begins off the bar comes in from where it begins.
  */
-function BarPicker({ data, bars, range, onRange, dim, dimKey }: { data: MidiFileData; bars: number; range: [number, number] | null; onRange: (r: [number, number]) => void; dim: (part: number, midi: number, drum: boolean) => boolean; dimKey: string }) {
+function BarPicker({ data, bars, range, onRange, snap, onSnap: setSnap, dim, dimKey }: { data: MidiFileData; bars: number; range: [number, number] | null; onRange: (r: [number, number]) => void; snap: Snap; onSnap: (s: Snap) => void; dim: (part: number, midi: number, drum: boolean) => boolean; dimKey: string }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const [drag, setDrag] = useState<[number, number] | null>(null);
-  const [snap, setSnap] = useState<Snap>('bar');
   const total = bars * 4;
   // what the strip shows, in bars: all of it, or zoomed in on a stretch
   const [view, setView] = useState({ start: 0, span: bars });

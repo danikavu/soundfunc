@@ -14,7 +14,7 @@
  * Pure: bytes in, a kit-shaped result out (tracks as templates, the song it needs, and a report).
  */
 import { NODE_DEFS, type GEdge, type GNode, type NodeData } from './graph';
-import { euclid } from './expr';
+import { euclid, seqWidth } from './expr';
 import { chordTones, degreeToMidi, midiToDegree, SCALES, spellDegree } from './music';
 import { BEATS_PER_BAR, CHANNEL_COLORS, type DrumVoice, type Song, type Track, type Waveform } from './project';
 import type { SynthParams } from './synth';
@@ -350,11 +350,85 @@ function period<T>(xs: T[], eq: (a: T, b: T) => boolean = (a, b) => a === b): nu
   return xs.length;
 }
 
+/**
+ * Packed lists (an import option): whole-number lists are written as seq() digits when that is
+ * shorter than pick. Set for the length of one import.
+ */
+let packing = false;
+/** at most this many steps patched by hand around a block that otherwise holds */
+const MAX_FIXES = 6;
+
+/**
+ * whole numbers as seq() digits, read left to right: base 10 when they span at most 9 values (digits
+ * 1–9, so no number starts with a dropped zero), base 16 when at most 16 (hex keeps its leading zeros),
+ * else the span itself as the base
+ */
+function seqOf(vals: number[], index: string): string {
+  const lo = Math.min(...vals), span = Math.max(...vals) - lo + 1;
+  if (span === 1) return String(lo);
+  const base = span <= 9 ? 10 : span <= 16 ? 16 : span;
+  const zero = base === 10 ? lo - 1 : lo;
+  const w = seqWidth(base);
+  const chunks: string[] = [];
+  for (let i = 0; i < vals.length; i += w) {
+    const ds = vals.slice(i, i + w).map((x) => x - zero);
+    if (base === 16) chunks.push(`0x${ds.map((d) => d.toString(16).toUpperCase()).join('')}`);
+    else if (base === 10) chunks.push(ds.join(''));
+    else chunks.push(String(ds.reduce((acc, d) => acc * base + d, 0)));
+  }
+  const body = `seq(${index}, ${base}, ${vals.length}, ${chunks.join(', ')})`;
+  return zero === 0 ? body : zero > 0 ? `${body} + ${zero}` : `${body} - ${-zero}`;
+}
+
+/**
+ * a whole-number list packed: over blocks of steps that (nearly) hold — the few steps that don't are
+ * patched one by one, + (n % p == i) — whichever block size writes shortest; null when it can't be
+ */
+function packedFormula(v: number[]): string | null {
+  if (!packing || v.length < 2 || !v.every((x) => Number.isInteger(x))) return null;
+  const p = v.length;
+  let best: string | null = null;
+  for (let b = 1; b <= p; b++) {
+    if (p % b) continue;
+    // each block holds the value most of its steps have; the others are patched
+    const vals: number[] = [];
+    const fixes: string[] = [];
+    for (let s = 0; s < p && fixes.length <= MAX_FIXES; s += b) {
+      const block = v.slice(s, s + b);
+      const count = new Map<number, number>();
+      for (const x of block) count.set(x, (count.get(x) ?? 0) + 1);
+      const hold = [...count].sort((a, c) => c[1] - a[1] || block.indexOf(a[0]) - block.indexOf(c[0]))[0][0];
+      vals.push(hold);
+      block.forEach((x, j) => {
+        if (x === hold) return;
+        const d = x - hold, at = `(n % ${p} == ${s + j})`;
+        fixes.push(`${d > 0 ? ' + ' : ' - '}${at}${Math.abs(d) === 1 ? '' : ` * ${Math.abs(d)}`}`);
+      });
+    }
+    if (fixes.length > MAX_FIXES) continue;
+    const f = seqOf(vals, b > 1 ? `floor(n / ${b})` : 'n') + fixes.join('');
+    if (!best || f.length < best.length) best = f;
+  }
+  return best;
+}
+
 /** a step list as a formula: a constant, or pick over blocks of steps — always the shortest it can be */
 function listFormula(xs: number[], fmt: (x: number) => string = (x) => num(x)): string {
   const p = period(xs, (a, b) => Math.abs(a - b) < 1e-6);
   const v = xs.slice(0, p);
   if (v.every((x) => Math.abs(x - v[0]) < 1e-6)) return fmt(v[0]);
+  const packed = packedFormula(v);
+  if (packed) {
+    // a short list reads better as itself: packed only when it saves a good share
+    const plain = pickFormula(v, fmt);
+    return packed.length <= plain.length * 0.75 ? packed : plain;
+  }
+  return pickFormula(v, fmt);
+}
+
+/** pick over the largest blocks of steps that never change inside */
+function pickFormula(v: number[], fmt: (x: number) => string): string {
+  const p = v.length;
   // the largest block of steps that never changes inside: pick(floor(n / b), …)
   let block = 1;
   for (let b = p; b > 1; b--) {
@@ -696,6 +770,8 @@ export interface ImportOptions {
   harmony: boolean;
   /** every note exactly: when notes fall outside the key, the song uses every semitone */
   exact: boolean;
+  /** packed lists: long whole-number lists as seq() digits (with a few steps patched) when that is shorter than pick */
+  pack?: boolean;
 }
 export const IMPORT_DEFAULTS: ImportOptions = { feel: 'functions', harmony: true, exact: true };
 
@@ -752,6 +828,15 @@ function template(name: string, base: Partial<Track>, formulas: Record<string, s
  * cut to its own loop, and written as compactly as its music allows.
  */
 export function midiToFunctions(whole: MidiFileData, opts: ImportOptions = IMPORT_DEFAULTS, fileName = ''): ImportResult {
+  packing = !!opts.pack;
+  try {
+    return convert(whole, opts, fileName);
+  } finally {
+    packing = false;
+  }
+}
+
+function convert(whole: MidiFileData, opts: ImportOptions, fileName: string): ImportResult {
   const fileBars = barsOf(whole);
   const fileBeats = fileBars * BEATS_PER_BAR;
   const byBeat = opts.fromBeat !== undefined && opts.toBeat !== undefined;

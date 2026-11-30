@@ -133,6 +133,26 @@ export const PI_DIGITS =
 const fract = (x: number) => x - Math.floor(x);
 const mod = (a: number, b: number) => (b === 0 ? 0 : ((a % b) + b) % b);
 
+/** how many digits of `base` one whole number holds exactly (base^w stays within 2^53) */
+export const seqWidth = (base: number) => Math.max(1, Math.floor(53 / Math.log2(Math.max(2, Math.floor(base))) + 1e-9));
+
+/**
+ * seq(i, base, len, c0, c1, …): a list of `len` digits in `base`, packed into whole numbers and read
+ * left to right — each number holds seqWidth(base) of them (the last one what is left). Like pick, it
+ * wraps around. In base 10 or 16 the numbers spell the list: seq(n, 16, 6, 0x224597) is 2 2 4 5 9 7.
+ */
+function seq(i: number, base: number, len: number, ...chunks: number[]): number {
+  base = Math.max(2, Math.floor(base));
+  len = Math.floor(len);
+  if (!(len > 0) || !chunks.length) return 0;
+  const w = seqWidth(base);
+  const k = mod(Math.floor(i), len);
+  const c = Math.floor(k / w);
+  if (c >= chunks.length) return 0;
+  const width = Math.min(w, len - c * w);
+  return Math.floor(Math.abs(chunks[c]) / Math.pow(base, width - 1 - (k % w))) % base;
+}
+
 export const FUNCTIONS: Record<string, { fn: (...a: number[]) => number; doc: string }> = {
   sin: { fn: Math.sin, doc: 'sine' },
   cos: { fn: Math.cos, doc: 'cosine' },
@@ -216,6 +236,7 @@ export const FUNCTIONS: Record<string, { fn: (...a: number[]) => number; doc: st
     fn: (i, ...vals) => (vals.length ? vals[mod(Math.floor(i), vals.length)] : 0),
     doc: 'pick(i, a, b, c…) choose by index',
   },
+  seq: { fn: seq, doc: 'seq(i, base, len, 0x2233…, …) a list packed as digits, read left to right' },
   every: { fn: (n, m, off = 0) => (mod(Math.floor(n) - Math.floor(off), Math.max(1, Math.floor(m))) === 0 ? 1 : 0), doc: 'every(n, m, offset) → 1 every m steps' },
   chance: { fn: (n, p, seed = 0) => (hash(n, seed) < p ? 1 : 0), doc: 'chance(n, p, seed) → 1 with probability p' },
   phase: { fn: (n, len) => (len ? mod(n, len) / len : 0), doc: 'phase(n, len) 0→1 ramp every len steps' },

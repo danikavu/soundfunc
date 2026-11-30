@@ -114,10 +114,12 @@ const GRAFTS = [
 ];
 
 /** What a number means, read from the function argument it sits in. */
-type NumRole = 'degree' | 'period' | 'pulses' | 'probability' | 'seed' | 'plain';
+type NumRole = 'degree' | 'period' | 'pulses' | 'probability' | 'seed' | 'plain' | 'fixed' | 'packed';
 
 const ROLES: Record<string, (arg: number) => NumRole> = {
   pick: (i) => (i === 0 ? 'plain' : 'degree'),
+  // the base and length hold the list together; the numbers are its notes, as digits
+  seq: (i) => (i === 0 ? 'plain' : i < 3 ? 'fixed' : 'packed'),
   every: (i) => (i === 1 ? 'period' : i === 2 ? 'degree' : 'plain'),
   phase: (i) => (i === 1 ? 'period' : 'plain'),
   decay: (i) => (i === 1 ? 'period' : 'plain'),
@@ -143,9 +145,31 @@ function mutateByRole(v: number, role: NumRole, chaos: number, rng: Rng): number
       return round(clamp(v + gauss(rng) * (0.08 + chaos * 0.25), 0.05, 0.95), 2);
     case 'seed':
       return Math.floor(rng() * 100);
+    case 'fixed':
+    case 'packed':
+      return v;
     default:
       return mutateNumber(v, chaos, rng);
   }
+}
+
+/**
+ * A seq() number mutated as the notes it holds: a digit or two step up or down, the rest kept, written
+ * as it was (hex stays hex, as long; base 10 keeps to 1–9, so no digit is lost in front).
+ */
+function mutatePacked(lit: string, v: number, base: number, chaos: number, rng: Rng): string {
+  const hex = /^0[xX]/.test(lit);
+  const ds = (hex ? lit.slice(2) : Math.floor(v).toString(base)).split('').map((c) => parseInt(c, base));
+  if (!ds.length || ds.some((d) => !(d >= 0))) return lit;
+  const lo = base === 10 ? 1 : 0;
+  const times = 1 + (rng() < chaos ? 1 : 0);
+  for (let t = 0; t < times; t++) {
+    const i = Math.floor(rng() * ds.length);
+    const step = chaos < 0.5 ? pick(rng, [-2, -1, 1, 2]) : pick(rng, [-4, -3, -2, -1, 1, 2, 3, 4]);
+    ds[i] = clamp(ds[i] + step, lo, base - 1);
+  }
+  if (hex) return `0x${ds.map((d) => d.toString(16).toUpperCase()).join('')}`;
+  return base === 10 ? ds.join('') : String(ds.reduce((a, d) => a * base + d, 0));
 }
 
 /** If the formula is "(core) + tail", return the core — used to prune grafts. */
@@ -173,13 +197,19 @@ export function mutateFormula(src: string, chaos: number, rng: Rng, vars: readon
   }
   // which function argument each token sits in
   const roles: NumRole[] = [];
-  const stack: { fn: string; arg: number; depth: number }[] = [];
+  /** a seq() number's base, by token */
+  const bases: number[] = [];
+  const stack: { fn: string; arg: number; depth: number; base?: number }[] = [];
   let depth = 0;
   toks.forEach((t, i) => {
     const top = stack[stack.length - 1];
     roles[i] = top && top.depth === depth ? (ROLES[top.fn]?.(top.arg) ?? 'plain') : 'plain';
     const prev = toks[i - 1];
     if (t.t === 'num' && prev?.t === 'op' && prev.v === '%') roles[i] = 'period';
+    if (t.t === 'num' && top?.fn === 'seq' && top.depth === depth) {
+      if (top.arg === 1) top.base = t.v;
+      bases[i] = top.base ?? 10;
+    }
     if (t.t === 'op' && t.v === '(') {
       depth++;
       if (prev?.t === 'id') stack.push({ fn: prev.v, arg: 0, depth });
@@ -194,6 +224,11 @@ export function mutateFormula(src: string, chaos: number, rng: Rng, vars: readon
   toks.forEach((t, i) => {
     if (t.t === 'num' && rng() < pNum) {
       const lit = src.slice(t.p, t.p + t.n);
+      if (roles[i] === 'fixed') return;
+      if (roles[i] === 'packed') {
+        edits.push({ p: t.p, n: t.n, text: mutatePacked(lit, t.v, bases[i], chaos, rng) });
+        return;
+      }
       if (/^0[xX]/.test(lit)) {
         edits.push({ p: t.p, n: t.n, text: '0x' + mutateMask(t.v, chaos, rng).toString(16).toUpperCase().padStart(t.n - 2, '0') });
       } else if (/^0[bB]/.test(lit)) {
