@@ -61,11 +61,12 @@ interface GlideVoice {
   freqs: { param: AudioParam; ratio: number }[];
   nodes: AudioScheduledSourceNode[];
   /** the filter follows the note (key tracking) as the glide moves */
-  filter?: { param: AudioParam; base: number; keyTrack: number };
+  filter?: { param: AudioParam; base: number; keyTrack: number; detune: AudioParam };
   /** level for a velocity of 1 */
   level: number;
   lastMidi: number;
   lastVel: number;
+  lastSlide: number;
 }
 
 /** what a jam take is doing, for the record button */
@@ -75,7 +76,15 @@ export type TakeEvent = { kind: 'armed' } | { kind: 'recording' } | { kind: 'end
 const BAR = 4;
 const nextBar = (beat: number) => Math.ceil(beat / BAR - 1e-9) * BAR;
 
-const glideKey = (t: Track) => `${t.waveform}|${t.waveform === 'custom' ? t.timbre : ''}|${JSON.stringify(t.synth ?? {})}`;
+const glideKey = (t: Track, slide = false) => `${t.waveform}|${t.waveform === 'custom' ? t.timbre : ''}|${JSON.stringify(t.synth ?? {})}${slide ? '|slide' : ''}`;
+
+/**
+ * Slide — MPE's timbre axis (CC74) — moves the filter: 0.5 leaves the patch as it is, 0 closes
+ * it three octaves, 1 opens it three. A patch without a filter gets a gentle lowpass to move.
+ */
+const SLIDE_CENTS = 7200;
+const slideCents = (v: number) => (Math.max(0, Math.min(1, v)) - 0.5) * SLIDE_CENTS;
+const withSlideFilter = (p: SynthParams): SynthParams => (p.filter === 'off' ? { ...p, filter: 'lowpass', cutoff: 0.72, resonance: 0.15, keyTrack: 0.6 } : p);
 
 /** how loud each oscillator is at full level, so voices come out evenly */
 const WAVE_LEVEL: Record<OscWave, number> = { sine: 1, triangle: 0.95, sawtooth: 0.5, square: 0.45, custom: 0.8, fm: 0.8 };
@@ -618,12 +627,12 @@ export class AudioEngine {
   private scheduleGlide(track: Track, bus: Bus, render: TrackRender, offset: number, from: number, to: number) {
     const { curve } = render;
     let v = this.glides.get(track.id);
-    if (v && v.key !== glideKey(track)) {
+    if (v && v.key !== glideKey(track, !!curve.slide)) {
       this.killGlide(track.id, 0.05);
       v = undefined;
     }
     if (!v) {
-      v = this.makeGlide(track, bus);
+      v = this.makeGlide(track, bus, !!curve.slide);
       this.glides.set(track.id, v);
     }
     const tau = Math.max(0.004, track.glide / 3);
@@ -643,6 +652,12 @@ export class AudioEngine {
         if (v.filter) v.filter.param.setTargetAtTime(Math.min(18000, Math.max(20, v.filter.base * Math.pow(f / 261.6, v.filter.keyTrack))), time, tau);
         v.lastMidi = midi;
       }
+      const slide = curve.slide?.[i];
+      if (slide !== undefined && v.filter && Math.abs(slide - v.lastSlide) > 0.002) {
+        if (v.lastSlide < 0) v.filter.detune.setValueAtTime(slideCents(slide), time);
+        else v.filter.detune.setTargetAtTime(slideCents(slide), time, 0.012);
+        v.lastSlide = slide;
+      }
       if (Math.abs(vel - v.lastVel) > 0.002) {
         const ampTau = vel > v.lastVel ? Math.max(0.004, track.attack / 3) : Math.max(0.006, track.release / 4);
         v.amp.gain.setTargetAtTime(vel * v.level, time, ampTau);
@@ -651,9 +666,9 @@ export class AudioEngine {
     }
   }
 
-  private makeGlide(track: Track, bus: Bus): GlideVoice {
+  private makeGlide(track: Track, bus: Bus, slide = false): GlideVoice {
     const ctx = this.ctx!;
-    const p = synthOf(track.waveform, track.synth);
+    const p = slide ? withSlideFilter(synthOf(track.waveform, track.synth)) : synthOf(track.waveform, track.synth);
     const now = ctx.currentTime;
     const amp = ctx.createGain();
     amp.gain.value = 0;
@@ -664,14 +679,15 @@ export class AudioEngine {
     if (p.vibrato > 0) bank.nodes.push(this.vibrato(p, bank.oscs.map((o) => o.o), now));
     if (p.wow > 0) bank.nodes.push(this.wow(p, bank.oscs.map((o) => o.o), now));
     const v: GlideVoice = {
-      key: glideKey(track),
+      key: glideKey(track, slide),
       amp,
       freqs: bank.oscs.map(({ o, ratio }) => ({ param: o.frequency, ratio })),
       nodes: bank.nodes,
-      filter: filter ? { param: filter.frequency, base: cutoffHz(p.cutoff), keyTrack: p.keyTrack } : undefined,
+      filter: filter ? { param: filter.frequency, base: cutoffHz(p.cutoff), keyTrack: p.keyTrack, detune: filter.detune } : undefined,
       level: 0.3 * p.gain,
       lastMidi: -1,
       lastVel: 0,
+      lastSlide: -1,
     };
     for (const n of v.nodes) n.start(now);
     return v;
@@ -1032,7 +1048,7 @@ export class AudioEngine {
       press.gain.setValueAtTime(expr.pressure[0], when);
       for (let i = 1; i < expr.at.length; i++) press.gain.linearRampToValueAtTime(expr.pressure[i], when + expr.at[i]);
     } else amp.connect(bus.gain);
-    const p = synthOf(track.waveform, track.synth);
+    const p = expr?.slide ? withSlideFilter(synthOf(track.waveform, track.synth)) : synthOf(track.waveform, track.synth);
     const peak = 0.3 * vel * p.gain;
     const a = Math.max(0.003, track.attack);
     const r = Math.max(0.02, track.release);
@@ -1045,7 +1061,12 @@ export class AudioEngine {
     // a sound that falls silent by itself (no sustain) can stop once it has
     const stop = p.sustain > 0 ? end + r * 1.6 : Math.min(end + r * 1.6, when + a + Math.max(0.01, p.decay) * 2.5);
 
-    const { input } = this.chain(p, amp, freq, when, dur);
+    const { input, filter } = this.chain(p, amp, freq, when, dur);
+    // slide: the filter follows the note's timbre curve, on top of its own envelope
+    if (expr?.slide && filter) {
+      filter.detune.setValueAtTime(slideCents(expr.slide[0]), when);
+      for (let i = 1; i < expr.at.length; i++) filter.detune.linearRampToValueAtTime(slideCents(expr.slide[i]), when + expr.at[i]);
+    }
     const bank = this.oscBank(p, track.timbre, freq, input, amp, when);
     const nodes: AudioScheduledSourceNode[] = [...bank.nodes];
     /** oscillators that sound at the note's pitch — these follow the bend (an LFO doesn't) */
@@ -1071,11 +1092,12 @@ export class AudioEngine {
 
 export const engine = new AudioEngine();
 
-/** a note's bend and pressure for one voice, times in seconds from its start (only what is wired) */
+/** a note's bend, pressure and slide for one voice, times in seconds from its start (only what is wired) */
 interface VoiceExpr {
   at: number[];
   bend?: number[];
   pressure?: number[];
+  slide?: number[];
 }
 
 function voiceExpr(note: Note, secPerBeat: number): VoiceExpr | undefined {
@@ -1083,6 +1105,7 @@ function voiceExpr(note: Note, secPerBeat: number): VoiceExpr | undefined {
   if (!e || !e.at.length) return undefined;
   const bends = e.bend.some((b) => b !== 0);
   const presses = e.pressure.some((p) => p !== 1);
-  if (!bends && !presses) return undefined;
-  return { at: e.at.map((a) => a * secPerBeat), bend: bends ? e.bend : undefined, pressure: presses ? e.pressure : undefined };
+  const slides = e.slide.some((s) => s !== 0.5);
+  if (!bends && !presses && !slides) return undefined;
+  return { at: e.at.map((a) => a * secPerBeat), bend: bends ? e.bend : undefined, pressure: presses ? e.pressure : undefined, slide: slides ? e.slide : undefined };
 }

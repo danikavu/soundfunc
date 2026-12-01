@@ -119,7 +119,7 @@ export interface Preset {
 }
 
 /** the Function presets list, in this order */
-export type PresetGroup = 'start' | 'math' | 'melodies' | 'arps' | 'harmony' | 'cinematic' | 'bass' | 'westcoast' | 'callresponse' | 'curves' | 'rave' | 'creatures';
+export type PresetGroup = 'start' | 'math' | 'melodies' | 'arps' | 'harmony' | 'cinematic' | 'mpe' | 'bass' | 'westcoast' | 'callresponse' | 'curves' | 'rave' | 'creatures';
 export const PRESET_GROUPS: Record<PresetGroup, { label: string; hint: string }> = {
   start: { label: 'Start here', hint: 'the simplest functions' },
   math: { label: 'Math & nature', hint: 'sequences, fractals, chaos and constants' },
@@ -127,6 +127,7 @@ export const PRESET_GROUPS: Record<PresetGroup, { label: string; hint: string }>
   arps: { label: 'Arps & ostinatos', hint: 'arpeggios and figures that run through the chords' },
   harmony: { label: 'Chords & keys', hint: 'chords and comps on the song’s harmony' },
   cinematic: { label: 'Pads & cinematic', hint: 'ambient pads with their own subs, and dark chord stories, on their own minor progressions' },
+  mpe: { label: 'MPE & fat synths', hint: 'supersaws, brass and reese with bend, pressure and slide moving inside every note — MIDI + automation keeps it all' },
   bass: { label: 'Bass', hint: 'roots, walks and wobbles under the chords' },
   westcoast: { label: 'G-funk & West Coast', hint: 'whistles, Moog bass, talkbox and Rhodes ninths' },
   callresponse: { label: 'Call & response', hint: 'one voice: a low hit answered by a high line, canons and fugues' },
@@ -305,6 +306,56 @@ const PIANO_STABS = voice('Piano stabs', 'keys', voicedPitch(3), 'every(n, 2) * 
 const RATCHET_PLUCK = voice('Ratchet pluck', 'pluck', 'h + pick(n % 8, 7, 4, 7, 9, 7, 4, 2, 4)', '0.4 * bits(pick(floor(n / 16), 0xB6B6, 0xB6B4), n)', { length: 0.4 }, {
   steps: 32, octave: 4, volume: 0.34, release: 0.06, send: 0.3, pan: -0.2, synth: { delay: 0.25, delayTime: 0.375 },
 });
+
+// ---------- MPE & fat synths: bend, pressure and slide written as functions of np (0 → 1 through each note) and t ----------
+
+/** a seven-saw chord held a bar, swelling through it: pressure rises late, the filter (slide) opens with it, the pitch drifts like tape */
+const TITAN_SWELL = voice('Titan swell', 'supersaw', voicedPitch(4), '0.48 * every(n, 16)', {
+  chord: 4, inversion: voicedInversion(4), length: 16,
+  pressure: '0.25 + 0.75 * bend(np, 0.5)',
+  slide: '0.2 + 0.65 * bend(np, 0.35)',
+  bend: '0.1 * (noise(4 * t, 7) - 0.5)',
+}, { steps: 16, octave: 4, attack: 0.05, release: 0.9, volume: 0.45, send: 0.6, synth: { sauce: 0.3 } });
+/** an anthem hook on the top of the chord (tone() past the triad climbs the octaves): each note scoops up, vibrato blooms, bright attack mellowing */
+const HYPER_LEAD = voice('Hyper lead', 'supersaw', 'tone(h, pick(floor(n / 2), 3, 4, 5, 4, 3, 2, 3, 4), 3, L)', '0.52 * every(n, 2) * (n % 16 != 14)', {
+  length: 1.8,
+  bend: '0.3 * smoothstep(0.3, 1, np) * sin(tau * 3 * t) - 1.5 * (1 - smoothstep(0, 0.15, np))',
+  pressure: '0.75 + 0.25 * sin(pi * np)',
+  slide: '0.3 + 0.5 * exp(-4 * np)',
+}, { steps: 16, octave: 4, attack: 0.01, release: 0.25, volume: 0.42, send: 0.35, synth: { delay: 0.25, delayTime: 0.75 } });
+/** a reese that growls: slide wobbles the filter 1, 2, 1, 3 times a beat, and the last beat dives an octave */
+const REESE_GROWL = voice('Reese growl', 'reese', ROOT, '0.85 * every(n, 4)', {
+  length: 4,
+  slide: '0.5 - 0.42 * cos(tau * np * pick(floor(n / 4), 1, 2, 1, 3))',
+  bend: '-12 * bend(smoothstep(0.55, 1, np), 0.5) * (floor(n / 4) == 3)',
+}, { steps: 16, octave: 2, attack: 0.01, release: 0.12, volume: 0.62, send: 0.05, synth: { resonance: 0.45, drive: 0.5 } });
+/** an 80s brass section: the chord scoops up a semitone, swells in and its filter blooms — on one and three */
+const BRASS_FAN = voice('Brass fan', 'brass', voicedPitch(4), '0.5 * bits(0x8080, n)', {
+  chord: 4, inversion: voicedInversion(4), length: 7.5, strum: 0.02,
+  bend: '-(1 - smoothstep(0, 0.2, np))',
+  pressure: '0.4 + 0.6 * smoothstep(0, 0.35, np)',
+  slide: '0.25 + 0.6 * smoothstep(0, 0.5, np)',
+}, { steps: 16, octave: 4, attack: 0.03, release: 0.5, volume: 0.48, send: 0.4 });
+/** a four-bar riser: one chord bending a whole octave up, louder and brighter all the way */
+const SAW_RISER = voice('Supersaw riser', 'supersaw', voicedPitch(3), '0.45 * (n == 0)', {
+  chord: 3, inversion: voicedInversion(3), length: 64,
+  bend: '12 * bend(np, 0.7)',
+  pressure: '0.2 + 0.8 * np',
+  slide: '0.1 + 0.9 * bend(np, 0.4)',
+}, { steps: 64, octave: 3, attack: 0.2, release: 0.15, volume: 0.42, send: 0.55, synth: { noise: 0.12 } });
+/** ninth chords held two bars, each drifting off pitch like an old poly, breathing in and out of the filter */
+const DRIFT_PAD = voice('Drift pad', 'pad', voicedPitch(5), '0.42 * every(n, 32)', {
+  chord: 5, inversion: voicedInversion(5), length: 32,
+  bend: '0.2 * (noise(t / 2, 3) - 0.5)',
+  pressure: '0.5 + 0.5 * smoothstep(0, 0.25, np) - 0.3 * smoothstep(0.8, 1, np)',
+  slide: '0.4 + 0.25 * sine(t / 4)',
+}, { steps: 32, octave: 4, attack: 0.6, release: 1.6, volume: 0.45, send: 0.75 });
+/** supersaw chords every two beats, the filter wobbling in triplets and the pitch sagging as each lets go */
+const WOBBLE_CHORDS = voice('Wobble chords', 'supersaw', voicedPitch(4), '0.5 * every(n, 8)', {
+  chord: 4, inversion: voicedInversion(4), length: 8,
+  slide: '0.5 + 0.42 * sine(1.5 * t - 0.25)',
+  bend: '-0.5 * smoothstep(0.85, 1, np)',
+}, { steps: 16, octave: 4, attack: 0.01, release: 0.2, volume: 0.42, send: 0.3, synth: { resonance: 0.4 } });
 
 /** a part as a plantable preset */
 const part = (id: string, t: Template & { name: string }, description: string, formula: string, group?: PresetGroup): Preset => ({
@@ -830,6 +881,13 @@ const LISTED: Preset[] = [
     },
   },
   // ---------- style parts: they follow whatever the Harmony says ----------
+  part('titanswell', TITAN_SWELL, 'Seven saws on a voice-led chord, held a bar: pressure swells late, slide opens the filter with it, and the pitch drifts like tape. MIDI + automation carries the swell (pressure) and the filter (CC74) to your own synth.', 'pressure = bend(np), slide = bend(np)', 'mpe'),
+  part('hyperlead', HYPER_LEAD, 'An anthem hook on the top of the chord: each note scoops up a semitone and a half, vibrato blooms through it, the attack bright and the tail mellow.', 'bend = vibrato·smoothstep(np) − scoop', 'mpe'),
+  part('reesegrowl', REESE_GROWL, 'A reese on the root: slide wobbles its filter 1, 2, 1, then 3 times a beat, and the last beat dives an octave.', 'slide = 0.5 − 0.42·cos(τ·np·rate)', 'mpe'),
+  part('brassfan', BRASS_FAN, 'An 80s brass section on one and three: the chord scoops up a semitone, swells in, and its filter blooms open.', 'bend = −(1 − smoothstep(np))', 'mpe'),
+  part('sawriser', SAW_RISER, 'A four-bar riser: one supersaw chord bending a whole octave up, louder and brighter all the way to the drop.', 'bend = 12·bend(np, 0.7)', 'mpe'),
+  part('driftpad', DRIFT_PAD, 'Ninth chords held two bars, each drifting off pitch like an old polysynth and breathing in and out of the filter.', 'bend = 0.2·noise(t/2), slide = sine(t/4)', 'mpe'),
+  part('wobblechords', WOBBLE_CHORDS, 'Supersaw chords every two beats, the filter wobbling in triplets and the pitch sagging as each chord lets go.', 'slide = 0.5 + 0.42·sine(1.5t)', 'mpe'),
   part('walking', WALKING_BASS, 'Jazz walking bass on the harmony: the root on each chord, a passing note between — quarter notes, swinging.', 'pitch = root + 0 2 0 4 0 5 0 2'),
   part('rhodes', RHODES_COMP, 'Voice-led seventh chords comping on swung eighths — close position, so the hand barely moves between chords.', 'chord of 4 on h, voice-led'),
   part('bossaguitar', BOSSA_GUITAR, 'Bossa nova guitar: voice-led seventh chords on the syncopated two-bar rhythm, strummed lightly.', 'chord of 4 · bits(0x9228 / 0x2924)'),
@@ -1084,7 +1142,7 @@ function voice(
   waveform: Waveform,
   pitch: string,
   vel: string,
-  inputs: Partial<Record<'length' | 'chord' | 'stack' | 'inversion' | 'strum' | 'shift' | 'ratchet', number | string>>,
+  inputs: Partial<Record<'length' | 'chord' | 'stack' | 'inversion' | 'strum' | 'shift' | 'ratchet' | 'bend' | 'pressure' | 'slide', number | string>>,
   rest: Partial<Track>,
 ): Template & { name: string } {
   const nodes: Record<string, [string, NodeData?]> = {

@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { compile } from './expr';
+import { mulberry32, mutateFormula } from './mutate';
 import { exportMidi } from './midi';
 import { IMPORT_DEFAULTS, fourierFit, midiToFunctions, parseMidi, partColor, type ImportOptions } from './midiImport';
 import { KITS, defaultProject, trackFromTemplate } from './presets';
@@ -259,6 +261,76 @@ describe('MIDI → functions', () => {
   }
 });
 
+
+describe('Packed lists: seq()', () => {
+  const ev = (src: string, n: number) => compile(src).fn({ n });
+  it('reads digits left to right, wraps like pick, and the last number holds what is left', () => {
+    // base 16 holds 13 digits a number: 15 values are 13 + 2
+    const vals = [2, 2, 4, 5, 9, 7, 15, 0, 1, 3, 3, 12, 10, 6, 8];
+    const src = `seq(n, 16, 15, 0x${vals.slice(0, 13).map((d) => d.toString(16)).join('')}, 0x${vals.slice(13).map((d) => d.toString(16)).join('')})`;
+    for (let n = -15; n < 45; n++) expect(ev(src, n)).toBe(vals[((n % 15) + 15) % 15]);
+    // base 10: the number spells the list
+    expect([0, 1, 2, 3, 4].map((n) => ev('seq(n, 10, 5, 31415)', n))).toEqual([3, 1, 4, 1, 5]);
+    // another base: 12 holds 14 digits, still exact near 2^53
+    const twelve = Array.from({ length: 14 }, (_, i) => (i * 5 + 11) % 12);
+    const packed = twelve.reduce((a, d) => a * 12 + d, 0);
+    expect(twelve.map((_, n) => ev(`seq(n, 12, 14, ${packed})`, n))).toEqual(twelve);
+  });
+
+  const all = (r: ReturnType<typeof midiToFunctions>) => r.channels.flatMap((c) => Object.values(c.formulas)).join('\n');
+  for (const id of ['sundaypocket', 'afterhours', 'aguadecoco', 'dustyfingers']) {
+    it(`the ${id} kit plays note for note the same, packed or not`, () => {
+      for (const extra of [{}, { smartChords: true }, { harmony: false }] as Partial<ImportOptions>[]) {
+        const plain = rendered(kitMidi(id, 2), extra);
+        const packed = rendered(kitMidi(id, 2), { ...extra, pack: true });
+        expect(packed.errors).toEqual([]);
+        expect(sortNotes(packed.out)).toEqual(sortNotes(plain.out));
+        expect(all(packed.r).length).toBeLessThanOrEqual(all(plain.r).length);
+      }
+    });
+  }
+
+  it('Mutate moves the notes a packed list holds — never its base or length, the numbers kept as written', () => {
+    const src = 'seq(floor(n / 2), 16, 15, 0x4556666665699, 0x99) - 2';
+    let changed = 0;
+    for (let seed = 1; seed <= 60; seed++) {
+      const out = mutateFormula(src, 0.4, mulberry32(seed), ['n']);
+      const m = /^seq\(\w+\(n \/ \d+\), 16, 15, 0x([0-9A-F]{13}), 0x([0-9A-F]{2})\)/.exec(out);
+      expect(m, out).not.toBeNull();
+      const was = '455666666569999', now = m![1] + m![2];
+      const moved = [...now].filter((c, i) => c !== was[i]).length;
+      expect(moved).toBeLessThanOrEqual(4);
+      if (moved) changed++;
+    }
+    expect(changed).toBeGreaterThan(10);
+    // base 10: digits stay 1–9, the number as long as it was
+    for (let seed = 1; seed <= 40; seed++) {
+      const out = mutateFormula('seq(n, 10, 8, 34565432) + 1', 0.8, mulberry32(seed), ['n']);
+      expect(out, out).toMatch(/^seq\(n, 10, 8, [1-9]{8}\)/);
+    }
+  });
+
+  it('a long melody packs far shorter, the odd steps patched', () => {
+    // a line in pairs of steps (a few broken), long enough that pick is long
+    const line = [2, 3, 4, 4, 4, 3, 4, 7, 7, 7, 6, 4, 2, 2, -1, 0, 0, 0, 2, 3, 4, 4, 4, 6, 7, 7, 6, 8, 9, 9, 8, 8, 4, 4, 0, 0, 3, 2, 3, 3, 4, 3, 4, 4, 1, 2, 1, 1];
+    const steps = line.flatMap((d) => [d, d]);
+    steps[81] = 5; // broken pairs
+    steps[93] = 9;
+    const scale = [0, 2, 4, 5, 7, 9, 11];
+    const midi = (d: number) => 60 + 12 * Math.floor(d / 7) + scale[((d % 7) + 7) % 7];
+    const notes = steps.map((d, i) => ({ beat: i / 4, end: i / 4 + 0.2, midi: midi(d), vel: 100 }));
+    const file = { name: 'line', bpm: 100, tempoChanges: 1, timeSig: [4, 4] as [number, number], keySig: null, parts: [{ name: 'Lead', channel: 0, program: 0, notes }] };
+    const opts = { ...IMPORT_DEFAULTS, feel: 'exact' as const, harmony: false };
+    const plain = midiToFunctions(file, opts).channels[0].formulas.pitch;
+    const packed = midiToFunctions(file, { ...opts, pack: true }).channels[0].formulas.pitch;
+    expect(plain).toMatch(/^pick\(n,/);
+    expect(packed).toMatch(/seq\(floor\(n \/ 2\), /);
+    expect(packed).toMatch(/\(n % 96 == 81\)/);
+    expect(packed.length).toBeLessThan(plain.length * 0.5);
+    // step for step the same
+    for (let n = 0; n < 192; n++) expect(compile(packed).fn({ n, h: 0 }), `step ${n}`).toBe(compile(plain).fn({ n, h: 0 }));
+  });
+});
 
 describe('the song’s Length is the user’s', () => {
   it('no import changes it: MIDI (add or replace), kits (layer or replace), kit channels, presets', async () => {

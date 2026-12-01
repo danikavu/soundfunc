@@ -756,6 +756,8 @@ const JS_HELPERS: Record<string, string> = {
     'function lorenz(n) {\n  let x = 0.1, y = 0, z = 0;\n  const step = () => { const dt = 0.005; [x, y, z] = [x + dt * 10 * (y - x), y + dt * (x * (28 - z) - y), z + dt * (x * y - (8 / 3) * z)]; };\n  for (let i = 0; i < 400 + 8 * (Math.max(0, Math.floor(n)) + 1); i++) step();\n  return x / 20;\n}',
   thue: 'function thue(n) { let c = 0; for (let v = Math.abs(Math.floor(n)); v; v >>>= 1) c += v & 1; return c % 2; }',
   euclid: 'function euclid(n, pulses, steps, rotate = 0) { steps = Math.max(1, Math.floor(steps)); pulses = Math.max(0, Math.min(steps, Math.floor(pulses))); const i = mod(Math.floor(n) + Math.floor(rotate), steps); return Math.floor((i * pulses) / steps) !== Math.floor(((i - 1) * pulses) / steps) ? 1 : 0; }',
+  seq: 'function seq(i, base, len, ...chunks) { base = Math.max(2, Math.floor(base)); len = Math.floor(len); if (!(len > 0) || !chunks.length) return 0; const w = Math.max(1, Math.floor(53 / Math.log2(base) + 1e-9)); const k = mod(Math.floor(i), len), c = Math.floor(k / w); if (c >= chunks.length) return 0; const width = Math.min(w, len - c * w); return Math.floor(Math.abs(chunks[c]) / Math.pow(base, width - 1 - (k % w))) % base; }',
+  tone: 'function tone(h, i, size = 3, L = 7) { L = Math.max(1, Math.floor(L)); size = Math.max(1, Math.min(8, Math.floor(size))); h = Math.round(h); const notes = []; for (let j = 0; j < size; j++) notes.push(-2 + mod(h + 2 * j + 2, L)); notes.sort((a, b) => a - b); const k = Math.floor(i); return notes[mod(k, size)] + Math.floor(k / size) * L; }',
   bits: 'function bits(mask, n, len = 16) { len = Math.max(1, Math.min(52, Math.floor(len))); return Math.floor(mask / Math.pow(2, len - 1 - mod(Math.floor(n), len))) % 2; }',
   bit: 'function bit(x, i) { return Math.floor(Math.abs(x) / Math.pow(2, Math.floor(i))) % 2; }',
   band: 'function band(a, b) { return (Math.floor(a) & Math.floor(b)) >>> 0; }',
@@ -806,6 +808,8 @@ const PY_HELPERS: Record<string, string> = {
   thue: 'def thue(n):\n    return bin(abs(math.floor(n))).count("1") % 2',
   euclid:
     'def euclid(n, pulses, steps, rotate=0):\n    steps = max(1, math.floor(steps))\n    pulses = max(0, min(steps, math.floor(pulses)))\n    i = mod(math.floor(n) + math.floor(rotate), steps)\n    return 1 if (i * pulses) // steps != ((i - 1) * pulses) // steps else 0',
+  seq: 'def seq(i, base, length, *chunks):\n    base, length = max(2, math.floor(base)), math.floor(length)\n    if length <= 0 or not chunks:\n        return 0\n    w = max(1, math.floor(53 / math.log2(base) + 1e-9))\n    k = mod(math.floor(i), length)\n    c = k // w\n    if c >= len(chunks):\n        return 0\n    width = min(w, length - c * w)\n    return (abs(int(chunks[c])) // base ** (width - 1 - k % w)) % base',
+  tone: 'def tone(h, i, size=3, L=7):\n    L, size, h = max(1, math.floor(L)), max(1, min(8, math.floor(size))), round(h)\n    notes = sorted(-2 + mod(h + 2 * j + 2, L) for j in range(size))\n    k = math.floor(i)\n    return notes[mod(k, size)] + (k // size) * L',
   bits: 'def bits(mask, n, length=16):\n    length = max(1, min(52, math.floor(length)))\n    return math.floor(mask / 2 ** (length - 1 - mod(math.floor(n), length))) % 2',
   bit: 'def bit(x, i):\n    return math.floor(abs(x) / 2 ** math.floor(i)) % 2',
   band: 'def band(a, b):\n    return (math.floor(a) & math.floor(b)) & 0xFFFFFFFF',
@@ -830,7 +834,7 @@ const PY_HELPERS: Record<string, string> = {
 /** helpers that other helpers call */
 const DEPS: Record<string, string[]> = {
   smoothstep: ['clamp'], tri: ['fract'], saw: ['fract'], sqr: ['fract'], prime: ['isprime'], pidigit: ['mod'], euclid: ['mod'],
-  bits: ['mod'], pick: ['mod'], every: ['mod'], chance: ['rand'], phase: ['mod'], decay: ['mod'], wrap: ['mod'], fold: ['mod'],
+  bits: ['mod'], pick: ['mod'], seq: ['mod'], tone: ['mod'], every: ['mod'], chance: ['rand'], phase: ['mod'], decay: ['mod'], wrap: ['mod'], fold: ['mod'],
   noise: ['rand'], quant: ['jsround'],
 };
 

@@ -1959,6 +1959,26 @@ describe('groups of channels', () => {
     useStore.setState({ project: { ...defaultProject(), tracks, groups: [] }, past: [], future: [], selectedTrackId: 'a', picked: [] });
   };
 
+  it('imports channels as one group named after the file, added or replacing, a second import of it numbered', () => {
+    const [base] = defaultProject().tracks;
+    const ch = (name: string) => ({ ...structuredClone(base), name });
+    fresh();
+    st().plantImported([ch('Piano'), ch('Bass')], {}, { layer: true, adoptSong: false, name: 'song', group: true });
+    expect(st().project.groups!.map((g) => g.name)).toEqual(['song']);
+    expect(st().project.tracks.filter((t) => t.group).map((t) => t.name)).toEqual(['Piano', 'Bass']);
+    expect(st().project.tracks.slice(0, 5).every((t) => !t.group)).toBe(true);
+    st().plantImported([ch('Lead')], {}, { layer: true, adoptSong: false, name: 'song', group: true });
+    expect(st().project.groups!.map((g) => g.name)).toEqual(['song', 'song 2']);
+    // without the option: no group
+    st().plantImported([ch('Pad')], {}, { layer: true, adoptSong: false, name: 'song' });
+    expect(st().project.tracks.at(-1)!.group).toBeUndefined();
+    expect(st().project.groups).toHaveLength(2);
+    // replacing the track: the old groups go, the new one is the only one
+    st().plantImported([ch('Piano'), ch('Bass')], {}, { layer: false, adoptSong: false, name: 'other', group: true });
+    expect(st().project.groups!.map((g) => g.name)).toEqual(['other']);
+    expect(st().project.tracks.every((t) => t.group === st().project.groups![0].id)).toBe(true);
+  });
+
   it('gathers a group where its first channel is, names it, and lets it go', () => {
     fresh();
     const g = st().groupTracks(['b', 'e'])!;
@@ -1991,5 +2011,63 @@ describe('groups of channels', () => {
     expect(p.tracks.map((x) => `${x.id}${x.group ?? ''}`)).toEqual(['ag', 'cg', 'b', 'd']);
     expect(p.groups!.map((g) => g.id)).toEqual(['g']);
     expect(groupRuns(p).map((r) => [r.group?.name ?? '-', r.tracks.length])).toEqual([['G', 2], ['-', 1], ['-', 1]]);
+  });
+});
+
+describe('MPE: tone(), slide, and the fat synths', () => {
+  const tone = (h: number, i: number, size = 3, L = 7) => compile(`tone(${h}, ${i}, ${size}, ${L})`, []).fn({});
+  it('tone(h, i, size) is the chord on h, closed in the octave from −2 and counted from the bottom', () => {
+    for (const L of [5, 7])
+      for (const size of [3, 4])
+        for (let h = -9; h <= 9; h++) {
+          const notes = Array.from({ length: size }, (_, i) => tone(h, i, size, L));
+          expect(notes, `${h}/${size}`).toEqual([...notes].sort((a, b) => a - b));
+          for (const v of notes) expect(v >= -2 && v < L - 2).toBe(true);
+          const want = Array.from({ length: size }, (_, j) => (((h + 2 * j) % L) + L) % L).sort();
+          expect(notes.map((v) => ((v % L) + L) % L).sort()).toEqual(want);
+          // past the top it climbs an octave, below the bottom it falls one
+          expect(tone(h, size, size, L)).toBe(notes[0] + L);
+          expect(tone(h, -1, size, L)).toBe(notes[size - 1] - L);
+        }
+  });
+  it('voice-leads: across i–VI–III–VII each of four voices moves by two degrees at most', () => {
+    const prog = [0, 5, 2, 6, 0];
+    for (let i = 0; i < 4; i++)
+      for (let c = 1; c < prog.length; c++) expect(Math.abs(tone(prog[c], i, 4) - tone(prog[c - 1], i, 4)), `voice ${i}`).toBeLessThanOrEqual(2);
+  });
+  it('slide reaches notes, glides and the MIDI file (CC74), MPE or not', () => {
+    const song = { ...defaultProject().song };
+    const g = wire({ p: ['expr', { formula: 'h' }], v: ['number', { value: 0.8 }], s: ['expr', { formula: 'x' }], out: ['output'] }, ['p.out>out.pitch', 'v.out>out.velocity', 's.out>out.slide']);
+    const notes = { ...trackFromTemplate({ graph: g, waveform: 'supersaw', steps: 8 }, 'n', 0) };
+    const r = renderTrack(notes, song);
+    expect(r.notes[3].expr?.slide[0]).toBeCloseTo(3 / 8, 2);
+    const glide = { ...notes, playMode: 'glide' as const };
+    const gr = renderTrack(glide, song);
+    expect(gr.curve.slide).toHaveLength(gr.curve.beat.length);
+    expect(gr.curve.slide![gr.curve.slide!.length - 1]).toBeGreaterThan(0.9);
+    // without slide wired, a glide carries none
+    expect(renderTrack({ ...glide, graph: wire({ p: ['expr', { formula: 'h' }], out: ['output'] }, ['p.out>out.pitch']) }, song).curve.slide).toBeUndefined();
+    const cc74 = (b: Uint8Array) => {
+      let c = 0;
+      for (let i = 0; i + 1 < b.length; i++) if ((b[i] & 0xf0) === 0xb0 && b[i + 1] === 74) c++;
+      return c;
+    };
+    for (const mode of ['standard', 'mpe'] as const) {
+      expect(cc74(exportMidi({ ...defaultProject(), song, tracks: [glide] }, undefined, mode)), `glide ${mode}`).toBeGreaterThan(3);
+      expect(cc74(exportMidi({ ...defaultProject(), song, tracks: [notes] }, undefined, mode)), `notes ${mode}`).toBeGreaterThan(3);
+    }
+  });
+  it('every MPE preset moves inside its notes', () => {
+    const mpe = PRESETS.filter((p) => p.group === 'mpe');
+    expect(mpe.length).toBeGreaterThanOrEqual(7);
+    const song = { ...defaultProject().song };
+    for (const p of mpe) {
+      const r = renderTrack(trackFromPreset(p, 0), song);
+      expect(r.errors.size, p.id).toBe(0);
+      const e = r.notes.find((n) => n.expr)?.expr;
+      expect(e, p.id).toBeDefined();
+      const moves = (a: number[]) => Math.max(...a) - Math.min(...a) > 0.05;
+      expect(moves(e!.bend) || moves(e!.pressure) || moves(e!.slide), p.id).toBe(true);
+    }
   });
 });
