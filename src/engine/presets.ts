@@ -3,7 +3,7 @@ import { NODE_DEFS, type GEdge, type GNode, type Graph, type NodeData } from './
 import { DEFAULT_PITCH_RANGE, type PitchMode } from './music';
 import type { SynthParams } from './synth';
 import { WAVE_VOICES } from './timbre';
-import { CHANNEL_COLORS, CHANNEL_COLORS_WIDE, TRACK_DEFAULTS, isDrum, type DrumVoice, type Project, type Song, type Track, type Waveform } from './project';
+import { CHANNEL_COLORS, CHANNEL_COLORS_WIDE, TRACK_DEFAULTS, type DrumVoice, type Project, type Song, type Track, type Waveform } from './project';
 
 export const TRACK_COLORS = CHANNEL_COLORS;
 
@@ -156,7 +156,7 @@ export interface Kit {
 }
 
 /** the Rhythm kits list, in this order */
-export type KitGroup = 'mine' | 'hiphop' | 'westcoast' | 'phonk' | 'soul' | 'triphop' | 'dance' | 'latin' | 'breaks' | 'epic' | 'math';
+export type KitGroup = 'mine' | 'hiphop' | 'westcoast' | 'phonk' | 'soul' | 'triphop' | 'dance' | 'latin' | 'breaks' | 'math';
 export const KIT_GROUPS: Record<KitGroup, string> = {
   mine: 'My kits',
   hiphop: 'Hip-hop & lo-fi',
@@ -167,7 +167,6 @@ export const KIT_GROUPS: Record<KitGroup, string> = {
   dance: 'Dance & swing',
   latin: 'Latin & world',
   breaks: 'Breaks & DnB',
-  epic: 'MPE & epic',
   math: 'Math rhythms',
 };
 export const kitGroupOf = (k: Kit): KitGroup => k.group ?? 'math';
@@ -1209,55 +1208,13 @@ const hum = (seed: number, steps = 32) => `(0.88 + 0.12 * rand(n + ${steps}k, ${
 /** a hand that is never quite on the grid: up to `amt` of a step late */
 const drag = (amt: number, seed: number, steps = 32) => `${amt} * rand(n + ${steps}k, ${seed})`;
 
-// ---------- MPE & epic: one channel per voice of the chord, each with its own bend, pressure and slide ----------
-
-const VOICE_NAMES = ['low', 'mid', 'high', 'top'];
-
-/**
- * Titan Rising's section: voice i of the four-note chord (tone(h, i, 4, L)), gliding into the
- * next chord like a player. The swell and the filter bloom from the bottom up (each voice a
- * little later), every voice sits a few cents off its neighbours and drifts, and the top voice
- * leans a step high for the first beat of every chord and resolves.
- */
-function titanVoice(i: number): Template & { name: string } {
-  const lean = i === 3 ? ' + (x < 0.125)' : '';
-  return voice(`Section · ${VOICE_NAMES[i]}`, i === 0 ? 'brass' : 'supersaw', `tone(h, ${i}, 4, L)${lean}`, '0.55', {
-    pressure: `0.4 + 0.6 * bend(clamp(1.3 * x - ${0.1 * i}, 0, 1), 0.5)`,
-    slide: `0.3 + 0.55 * bend(clamp(1.2 * x - ${0.08 * i}, 0, 1), 0.3)`,
-    bend: `${((i - 1.5) * 0.08).toFixed(2)} + 0.12 * (noise(t, ${i + 1}) - 0.5)`,
-  }, {
-    playMode: 'glide', quantize: true, glide: 0.25 + 0.05 * i, steps: 32, octave: i === 0 ? 3 : 4,
-    attack: 0.2, release: 0.6, volume: i === 0 ? 0.48 : 0.36, send: 0.6, pan: [-0.1, -0.35, 0.35, 0.1][i],
-  });
-}
-
-/** Supernova's chord: voice i held a bar, pumping under the kick, its filter on its own slow sine (8, 6, 4, 3 beats), a few cents off */
-function novaVoice(i: number): Template & { name: string } {
-  return voice(`Saw · ${VOICE_NAMES[i]}`, 'supersaw', `tone(h, ${i}, 4, L)`, '0.46 * every(n, 16)', {
-    length: 16,
-    pressure: '0.15 + 0.85 * smoothstep(0, 0.55, fract(t))',
-    slide: `0.42 + 0.3 * sine(t / ${[8, 6, 4, 3][i]})`,
-    bend: ((i - 1.5) * 0.06).toFixed(2),
-  }, { steps: 32, octave: 4, attack: 0.01, release: 0.4, volume: 0.34, send: 0.45, pan: [-0.3, -0.1, 0.1, 0.3][i] });
-}
-
-/** Midnight Drive's brass: voice i fans in — scooping up a tone, arriving and swelling a little after the voice beneath */
-function driveBrass(i: number): Template & { name: string } {
-  return voice(`Brass · ${VOICE_NAMES[i]}`, 'brass', `tone(h, ${i}, 3, L)`, '0.48 * (n % 16 == 0)', {
-    length: 14,
-    bend: `-2 * (1 - smoothstep(0, ${0.06 + 0.05 * i}, np))`,
-    pressure: `0.35 + 0.65 * smoothstep(0, ${0.15 + 0.1 * i}, np)`,
-    slide: '0.25 + 0.55 * smoothstep(0, 0.6, np) - 0.2 * smoothstep(0.75, 1, np)',
-  }, { steps: 32, octave: 4, attack: 0.03, release: 0.6, volume: 0.42, send: 0.5, pan: [-0.25, 0, 0.25][i] });
-}
-
 /**
  * One kit per style, each a finished groove: the drums sit in a pocket (the snare and the keys a
  * touch behind, every hand humanised, each part swung its own amount), the chords are voice-led
  * ninths and thirteenths, and every sound is shaped — drum tone, decay and drive, filters and
  * envelopes, the Sonic Menagerie voices.
  */
-const STYLE_KITS: Kit[] = [
+export const KITS: Kit[] = [
   // ---------- Hip-hop & lo-fi ----------
   {
     id: 'dustyfingers',
@@ -1496,82 +1453,6 @@ const STYLE_KITS: Kit[] = [
     ],
   },
 
-  // ---------- MPE & epic: a channel per chord voice ----------
-  {
-    id: 'titanrising',
-    group: 'epic',
-    name: 'Titan Rising',
-    description:
-      '92 bpm trailer epic in D minor, Dm–B♭–F–C two bars each. The chord is a brass-and-saw section, one voice per channel: tone(h, i, 4, L) gives voice i the nearest note of every new chord, so the four glide into each change like players. Each voice has its own MPE: the swell blooms from the bottom up, the filter opens with it, every voice a few cents off its neighbours, and the top voice leans a step high and resolves. Under them taiko, a boom, a cavernous hit on three, a crash on every chord, a ticking clock, driving string spiccato and a sub.',
-    song: { bpm: 92, root: 2, scale: 'minor', harmony: 'pick(floor(bar / 2), 0, 5, 2, 6)' },
-    tracks: [
-      drum('Taiko', 'tom', 32, `bits(pick(floor(n / 16), 0x8A20, 0x8AAB), n) * (0.62 + 0.38 * every(n, 8)) * ${hum(3)}`, {
-        tune: '-9', volume: 0.68, send: 0.45, synth: { tone: -0.3, decay: 1.6, drive: 0.3 },
-      }),
-      drum('Boom', 'kick', 32, 'bits(pick(floor(n / 16), 0x8000, 0x8004), n)', { volume: 0.8, send: 0.3, synth: { tone: -0.4, decay: 1.6, drive: 0.4 } }),
-      drum('Hit', 'snare', 32, `0.9 * every(n, 16, 8) * ${hum(5)}`, { volume: 0.6, send: 0.75, synth: { tone: -0.2, decay: 1.6, drive: 0.2 } }),
-      drum('Crash', 'crash', 32, '0.6 * (n == 0)', { volume: 0.42, send: 0.6 }),
-      drum('Clock', 'hat', 32, `(0.16 + 0.12 * every(n, 4)) * ${hum(7)}`, { volume: 0.4, pan: 0.25, synth: { tone: 0.4, decay: 0.6 } }),
-      voice('Spiccato', 'sawtooth', 'tone(h, pick(n % 8, 0, 1, 2, 1, 0, 1, 2, 3), 3, L)', `(0.4 + 0.2 * every(n, 4)) * ${hum(9)}`, {
-        length: 0.6, slide: '0.3 + 0.5 * x',
-      }, { steps: 32, octave: 3, attack: 0.004, release: 0.08, volume: 0.36, send: 0.3, pan: -0.2, synth: { cutoff: 0.45, envAmount: 0.4, envDecay: 0.1, decay: 0.2, sustain: 0.3 } }),
-      ...[0, 1, 2, 3].map((i) => titanVoice(i)),
-      voice('Sub', 'sine', ROOT, '0.7', {}, { playMode: 'glide', quantize: true, glide: 0.2, steps: 32, octave: 2, volume: 0.62, send: 0, synth: { drive: 0.2 } }),
-    ],
-  },
-  {
-    id: 'supernova',
-    group: 'epic',
-    name: 'Supernova',
-    description:
-      '128 bpm festival anthem in C, Am–F–C–G. Four supersaws hold the chord, one voice each (tone(h, i, 4, L), so they voice-lead), all pumping under the kick with pressure — but each voice opens its filter on its own slow sine (8, 6, 4 and 3 beats) and sits a few cents apart, so the chord shimmers and turns inside itself. A four-on-the-floor kick, a clap, open hats on the offbeats, swung sixteenths, a crash every four bars, a snare roll at the end of each two (longer into the crash), an offbeat saw bass that plucks with slide, a pluck arp that opens across the loop, and a hook that scoops into every note with blooming vibrato.',
-    song: { bpm: 128, root: 0, scale: 'major', harmony: 'pick(bar, 5, 3, 0, 4)' },
-    tracks: [
-      drum('Kick', 'kick', 32, 'every(n, 4)', { volume: 0.95, synth: { tone: 0, decay: 1.1, drive: 0.25 } }),
-      drum('Clap', 'clap', 32, `0.8 * every(n, 8, 4) * ${hum(4)}`, { volume: 0.78, send: 0.35, synth: { tone: 0.15 } }),
-      drum('Open hat', 'openhat', 32, `0.42 * every(n, 4, 2) * ${hum(5)}`, { volume: 0.4, synth: { tone: 0.2 } }),
-      drum('Hats', 'hat', 32, `(0.16 + 0.12 * every(n, 2, 1)) * ${hum(6)}`, { swing: 0.06, volume: 0.42, pan: -0.15, synth: { tone: 0.35, decay: 0.6 } }),
-      drum('Crash', 'crash', 32, '0.55 * (n == 0) * (k % 2 == 0)', { volume: 0.4, send: 0.5 }),
-      drum('Roll', 'snare', 32, '(n >= 24 + 4 * (k % 2 == 0)) * (0.25 + 0.06 * (n - 24))', { ratchet: '1 + (n >= 28)', tune: 'n - 24', volume: 0.55, send: 0.4, synth: { tone: 0.2 } }),
-      voice('Bass', 'sawtooth', ROOT, '0.8 * every(n, 4, 2)', { length: 1.6, slide: '0.2 + 0.6 * exp(-6 * np)' }, {
-        steps: 32, octave: 2, attack: 0.004, release: 0.08, volume: 0.62, send: 0.04, synth: { sub: 0.4, unison: 1 },
-      }),
-      ...[0, 1, 2, 3].map((i) => novaVoice(i)),
-      voice('Arp', 'pluck', 'tone(h, pick(n % 8, 0, 1, 2, 3, 4, 3, 2, 1), 3, L)', `0.34 * ${hum(11)}`, { length: 0.9, slide: '0.2 + 0.6 * x' }, {
-        steps: 32, octave: 4, volume: 0.32, send: 0.35, pan: 0.25, synth: { delay: 0.3, delayTime: 0.75 },
-      }),
-      voice('Hook', 'supersaw', 'tone(h, pick(floor(n / 2), 2, 3, 4, 3, 5, 4, 3, 2, 3, 4, 5, 6, 5, 4, 3, 4), 3, L)', '0.5 * every(n, 2) * (n % 16 != 14)', {
-        length: 1.8,
-        bend: '0.3 * smoothstep(0.3, 1, np) * sin(tau * 3 * t) - 1.5 * (1 - smoothstep(0, 0.15, np))',
-        pressure: '0.75 + 0.25 * sin(pi * np)',
-        slide: '0.3 + 0.5 * exp(-4 * np)',
-      }, { steps: 32, octave: 4, attack: 0.01, release: 0.25, volume: 0.44, send: 0.4, pan: -0.1, synth: { delay: 0.25, delayTime: 0.75 } }),
-    ],
-  },
-  {
-    id: 'midnightdrive',
-    group: 'epic',
-    name: 'Midnight Drive',
-    description:
-      '100 bpm synthwave in E minor, Em–C–Am–D. A three-voice brass section, one channel per voice (tone(h, i, 3, L)), that fans in: each voice scoops up from a tone below and arrives a moment after the one beneath it, swelling and opening its filter in turn. A kick on every beat, a huge gated snare on two and four, eighth hats, a tom fill down the last beats, a sixteenth octave bass whose filter plucks and opens across the bar, and a saw lead singing over it with vibrato that blooms.',
-    song: { bpm: 100, root: 4, scale: 'minor', harmony: 'pick(bar, 0, 5, 3, 6)' },
-    tracks: [
-      drum('Kick', 'kick', 32, 'every(n, 4)', { volume: 0.8, synth: { tone: -0.1, decay: 1.2, drive: 0.2 } }),
-      drum('Snare', 'snare', 32, `0.9 * every(n, 8, 4) * ${hum(4)}`, { volume: 0.6, send: 0.85, synth: { tone: 0.1, decay: 1.4, drive: 0.2 } }),
-      drum('Hats', 'hat', 32, `(0.2 + 0.14 * every(n, 4, 2)) * every(n, 2) * ${hum(6)}`, { volume: 0.4, pan: 0.2, synth: { tone: 0.2, decay: 0.7 } }),
-      drum('Toms', 'tom', 32, '0.7 * (n >= 26) * every(n, 2)', { tune: '-2 * (n - 26)', volume: 0.52, send: 0.6, synth: { decay: 1.3, tone: -0.1 } }),
-      voice('Bass', 'sawtooth', `${ROOT} - L * (n % 2 == 0)`, `(0.62 + 0.14 * every(n, 4)) * ${hum(8)}`, { length: 0.7, slide: '0.15 + 0.35 * x + 0.3 * exp(-8 * np)' }, {
-        steps: 32, octave: 3, attack: 0.003, release: 0.06, volume: 0.52, send: 0.05, synth: { unison: 2, detune: 6, sub: 0.25 },
-      }),
-      ...[0, 1, 2].map((i) => driveBrass(i)),
-      voice('Lead', 'sawtooth', 'h + pick(floor(n / 4) + 8 * (k % 2), 7, 6, 4, 2, 4, 6, 7, 9, 7, 9, 11, 9, 7, 6, 4, 6)', '0.45 * every(n, 4) * (n % 16 != 12)', {
-        length: 3.8,
-        bend: '0.3 * smoothstep(0.2, 0.8, np) * sin(tau * 2.5 * t) - (1 - smoothstep(0, 0.1, np))',
-        slide: '0.35 + 0.3 * sin(pi * np)',
-      }, { steps: 32, octave: 4, attack: 0.02, release: 0.3, volume: 0.44, send: 0.5, pan: -0.15, synth: { unison: 2, detune: 8, delay: 0.3, delayTime: 0.75, vibrato: 0 } }),
-    ],
-  },
-
   // ---------- Math rhythms ----------
   {
     id: 'phasegarden',
@@ -1601,31 +1482,6 @@ const STYLE_KITS: Kit[] = [
     ],
   },
 ];
-
-/** the MPE kits again with the percussion taken out: just the section, the bass and the leads */
-const DRUMLESS: Record<string, { name: string; description: string }> = {
-  titanrising: {
-    name: 'Titan Section',
-    description:
-      'Titan Rising with no percussion: 92 bpm in D minor, Dm–B♭–F–C two bars each. The four-voice brass-and-saw section glides into every chord, one voice per channel. Each voice has its own swell blooming from the bottom up, its own filter opening and a few cents of detune, and the top voice leans a step high and resolves. String spiccato drives underneath, over a sub.',
-  },
-  supernova: {
-    name: 'Supernova Chords',
-    description:
-      'Supernova with no percussion: 128 bpm in C, Am–F–C–G. Four supersaws hold the chord, one voice each, still pulsing on every beat with pressure. Each opens its filter on its own slow sine (8, 6, 4 and 3 beats), so the chord turns inside itself. An offbeat saw bass plucks with slide, a pluck arp opens across the loop, and the hook scoops into every note with blooming vibrato.',
-  },
-  midnightdrive: {
-    name: 'Midnight Brass',
-    description:
-      'Midnight Drive with no percussion: 100 bpm synthwave in E minor, Em–C–Am–D. A three-voice brass section fans in, each voice scooping up from a tone below just after the one beneath it, swelling and opening its filter in turn. A sixteenth octave bass plucks and brightens across the bar, and a saw lead sings over it with blooming vibrato.',
-  },
-};
-
-/** every kit, each MPE kit followed by its version without percussion */
-export const KITS: Kit[] = STYLE_KITS.flatMap((k) => {
-  const d = DRUMLESS[k.id];
-  return d ? [k, { ...k, ...d, id: `${k.id}-nodrums`, tracks: k.tracks.filter((t) => !t.waveform || !isDrum(t.waveform)) }] : [k];
-});
 
 let counter = 0;
 export const uid = (prefix = 'id') => `${prefix}_${Date.now().toString(36)}${(counter++).toString(36)}${Math.random().toString(36).slice(2, 5)}`;
