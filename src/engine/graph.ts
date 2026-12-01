@@ -528,6 +528,37 @@ export const NODE_DEFS: Record<string, NodeDef> = {
   },
 };
 
+/**
+ * Every node whose value flows into `nodeId` — through input `handle` only, when given —
+ * walking back along the wires. The node itself is not included (unless a loop leads back to it).
+ */
+export function upstreamOf(graph: Graph, nodeId: string, handle?: string): Set<string> {
+  const set = new Set<string>();
+  const stack = graph.edges.filter((e) => e.target === nodeId && (handle === undefined || e.targetHandle === handle)).map((e) => e.source);
+  while (stack.length) {
+    const id = stack.pop()!;
+    if (set.has(id)) continue;
+    set.add(id);
+    for (const e of graph.edges) if (e.target === id) stack.push(e.source);
+  }
+  return set;
+}
+
+/** The Note Out inputs locked against Mutate (stored on the Note Out node) */
+export function lockedInputs(node: GNode | undefined): string[] {
+  const v = node?.data.lockedInputs;
+  return typeof v === 'string' && v ? v.split(',') : [];
+}
+
+/** Nodes held by a locked Note Out input: everything wired, however deep, into one of them */
+export function inputLockedNodes(graph: Graph): Set<string> {
+  const out = graph.nodes.find((n) => n.type === 'output');
+  const set = new Set<string>();
+  if (!out) return set;
+  for (const h of lockedInputs(out)) for (const id of upstreamOf(graph, out.id, h)) set.add(id);
+  return set;
+}
+
 export const CATEGORY_LABELS: Record<Category, string> = {
   source: 'Sources',
   math: 'Math',

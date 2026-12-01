@@ -4,7 +4,7 @@
  * formula, inserting / saving blocks, and re-routing a node to be auditioned.
  */
 import { parse, type Ast } from './expr';
-import { NODE_DEFS, type GEdge, type GNode, type Graph, type NodeData } from './graph';
+import { lockedInputs, NODE_DEFS, upstreamOf, type GEdge, type GNode, type Graph, type NodeData } from './graph';
 import { nodeHeight, uid } from './presets';
 import { curveAst, fallback, nodeAst, simplify, toSource } from './symbolic';
 
@@ -363,6 +363,66 @@ export function blockFromSelection(graph: Graph, ids: string[], name: string, de
     inlet: entry ? { node: entry.target, handle: String(entry.targetHandle) } : undefined,
     toOutput,
   };
+}
+
+// ---------- Note Out inputs: delete a path, copy and paste locked paths ----------
+
+/**
+ * The nodes that feed Note Out's `input` and nothing else that reaches the sound:
+ * a clock or a node shared with another input stays.
+ */
+export function inputOnlyPath(graph: Graph, input: string): Set<string> {
+  const out = graph.nodes.find((n) => n.type === 'output');
+  if (!out) return new Set();
+  const mine = upstreamOf(graph, out.id, input);
+  const others = new Set<string>();
+  for (const h of new Set(graph.edges.filter((e) => e.target === out.id && e.targetHandle !== input).map((e) => String(e.targetHandle))))
+    for (const id of upstreamOf(graph, out.id, h)) others.add(id);
+  return new Set([...mine].filter((id) => !others.has(id)));
+}
+
+/** Clear Note Out's `input`: its wire and every node only it uses. */
+export function deleteInputPath(graph: Graph, inputs: string[]): { graph: Graph; removed: number } {
+  const out = graph.nodes.find((n) => n.type === 'output');
+  if (!out) return { graph, removed: 0 };
+  // gather first, so nodes shared only between the cleared inputs go too
+  const rest = { ...graph, edges: graph.edges.filter((e) => !(e.target === out.id && inputs.includes(String(e.targetHandle)))) };
+  const gone = new Set<string>();
+  for (const h of inputs) for (const id of upstreamOf(graph, out.id, h)) gone.add(id);
+  for (const h of new Set(rest.edges.filter((e) => e.target === out.id).map((e) => String(e.targetHandle))))
+    for (const id of upstreamOf(rest, out.id, h)) gone.delete(id);
+  return {
+    graph: { nodes: graph.nodes.filter((n) => !gone.has(n.id)), edges: rest.edges.filter((e) => !gone.has(e.source) && !gone.has(e.target)) },
+    removed: gone.size,
+  };
+}
+
+/** The paths feeding Note Out's locked inputs, as a block wired into just those inputs. */
+export function lockedPathsBlock(graph: Graph): { block: Block | null; inputs: string[] } {
+  const out = graph.nodes.find((n) => n.type === 'output');
+  const inputs = lockedInputs(out);
+  if (!out || !inputs.length) return { block: null, inputs };
+  const ids = new Set<string>();
+  for (const h of inputs) for (const id of upstreamOf(graph, out.id, h)) ids.add(id);
+  if (!ids.size) return { block: null, inputs };
+  const b = blockFromSelection(graph, [...ids], 'locked inputs');
+  if ('error' in b) return { block: null, inputs };
+  return { block: { ...b, toOutput: (b.toOutput ?? []).filter((w) => inputs.includes(w.port)) }, inputs };
+}
+
+/**
+ * Paste locked paths into a track's Note Out: the inputs they feed are cleared first
+ * (their wire and the nodes only they used), then the block wires in and every
+ * copied input is locked here too.
+ */
+export function pasteLockedPaths(graph: Graph, block: Block | null, inputs: string[], at: { x: number; y: number }): { graph: Graph; ids: string[] } | { error: string } {
+  const out = graph.nodes.find((n) => n.type === 'output');
+  if (!out) return { error: 'This channel has no Note Out to paste into' };
+  const fed = [...new Set((block?.toOutput ?? []).map((w) => w.port))];
+  const cleared = deleteInputPath(graph, fed).graph;
+  const r = block ? insertBlock(cleared, block, at) : { graph: cleared, ids: [] };
+  const locks = [...new Set([...lockedInputs(out), ...inputs])].join(',');
+  return { graph: { ...r.graph, nodes: r.graph.nodes.map((n) => (n.type === 'output' ? { ...n, data: { ...n.data, lockedInputs: locks } } : n)) }, ids: r.ids };
 }
 
 // ---------- listen: hear one node ----------

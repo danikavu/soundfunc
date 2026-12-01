@@ -7,7 +7,7 @@
  * function swaps, grafted terms; novelty rewarded).
  */
 import { compile, tokenize } from './expr';
-import { ctxVars, formatCurve, NODE_DEFS, parseCurve, type GNode, type Graph, type NodeData } from './graph';
+import { ctxVars, formatCurve, inputLockedNodes, NODE_DEFS, parseCurve, upstreamOf, type GNode, type Graph, type NodeData } from './graph';
 import { chordTones, PROGRESSIONS, SCALES } from './music';
 import { isDrum, renderTrack, type Song, type Track, type TrackRender } from './project';
 import { TIMBRE_VARS, timbreSamples } from './timbre';
@@ -398,21 +398,13 @@ export function mutateNodeData(node: GNode, chaos: number, rng: Rng, onPitchPath
 /** nodes whose output eventually reaches Note Out's pitch input */
 function pitchPath(graph: Graph): Set<string> {
   const out = graph.nodes.find((n) => n.type === 'output');
-  const set = new Set<string>();
-  if (!out) return set;
-  const stack = graph.edges.filter((e) => e.target === out.id && e.targetHandle === 'pitch').map((e) => e.source);
-  while (stack.length) {
-    const id = stack.pop()!;
-    if (set.has(id)) continue;
-    set.add(id);
-    for (const e of graph.edges) if (e.target === id) stack.push(e.source);
-  }
-  return set;
+  return out ? upstreamOf(graph, out.id, 'pitch') : new Set();
 }
 
 function mutateGraph(graph: Graph, chaos: number, rng: Rng): Graph {
   const onPitch = pitchPath(graph);
-  const mutable = graph.nodes.filter((n) => !n.data.locked && NODE_DEFS[n.type]?.params.length);
+  const held = inputLockedNodes(graph);
+  const mutable = graph.nodes.filter((n) => !n.data.locked && !held.has(n.id) && NODE_DEFS[n.type]?.params.length);
   // touch only some nodes so the result stays recognisable; more with more chaos
   const share = 0.35 + chaos * 0.55;
   const chosen = new Set(mutable.filter(() => rng() < share).map((n) => n.id));
@@ -577,7 +569,7 @@ export function mutateTrack(track: Track, song: Song, chaos: number, seed = Date
  */
 export function mutateOneNode(track: Track, song: Song, nodeId: string, chaos: number, seed = Date.now(), candidates = 30): MutationResult {
   const node = track.graph.nodes.find((n) => n.id === nodeId);
-  if (!node || !NODE_DEFS[node.type]?.params.length) return { track, score: -Infinity, tried: 0 };
+  if (!node || !NODE_DEFS[node.type]?.params.length || node.data.locked || inputLockedNodes(track.graph).has(nodeId)) return { track, score: -Infinity, tried: 0 };
   const rng = mulberry32(seed);
   const onPitch = pitchPath(track.graph).has(nodeId);
   const orig = renderTrack(track, song, 0, false);

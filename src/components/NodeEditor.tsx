@@ -14,7 +14,7 @@ import {
   type Node,
   type NodeChange,
 } from '@xyflow/react';
-import { CATEGORY_LABELS, NODE_DEFS, type Category, type GEdge, type GNode, type Graph } from '../engine/graph';
+import { CATEGORY_LABELS, inputLockedNodes, lockedInputs, NODE_DEFS, upstreamOf, type Category, type GEdge, type GNode, type Graph } from '../engine/graph';
 import { blockFromSelection, collapseNodes, explodeFormula, freeSpot, insertBlock, type Block, type EditResult } from '../engine/graphEdit';
 import { BLOCKS } from '../engine/blocks';
 import { useLibrary } from '../state/library';
@@ -186,6 +186,11 @@ export function pasteInto(trackId?: string): boolean {
   const { project, selectedTrackId, pasteNodes, clipboard } = useStore.getState();
   const id = trackId ?? selectedTrackId ?? project.tracks[0]?.id;
   if (!id || !clipboard) return false;
+  // locked inputs copied from a Note Out paste onto this one's
+  if (clipboard.locks) {
+    toast(useStore.getState().pasteLocks(id));
+    return true;
+  }
   const r = pasteNodes(id);
   const name = project.tracks.find((t) => t.id === id)?.name;
   toast(typeof r === 'string' ? r : `Pasted ${r} node${r === 1 ? '' : 's'} into ${name}${clipboard.sliders.length ? ' · with their sliders' : ''}`);
@@ -230,7 +235,8 @@ function SelectionTools() {
   if (!track) return null;
   const selected = track.graph.nodes.filter((n) => isSelected(n) && n.type !== 'output');
   const lockable = track.graph.nodes.filter((n) => NODE_DEFS[n.type]?.params.length);
-  const locked = lockable.filter((n) => n.data.locked).length;
+  const heldByInput = inputLockedNodes(track.graph);
+  const locked = lockable.filter((n) => n.data.locked || heldByInput.has(n.id)).length;
   const run = (fn: (g: Graph) => EditResult, done: string) => {
     const err = applyGraphEdit(track.id, fn);
     toast(err ?? done);
@@ -381,8 +387,35 @@ export function NodeEditor() {
   const [palette, setPalette] = useState<PaletteState | null>(null);
 
   const render = track ? getRender(track, song) : null;
-  const nodes = (track?.graph.nodes ?? []) as Node[];
-  const edges = (track?.graph.edges ?? []) as Edge[];
+  const graph = track?.graph;
+  const [hoverInput, setHoverInput] = useState<string | null>(null);
+
+  // nodes held by Note Out's locked inputs, and which inputs hold each
+  const held = useMemo(() => {
+    const map = new Map<string, string[]>();
+    const out = graph?.nodes.find((n) => n.type === 'output');
+    if (!graph || !out) return map;
+    for (const h of lockedInputs(out)) for (const id of upstreamOf(graph, out.id, h)) map.set(id, [...(map.get(id) ?? []), h]);
+    return map;
+  }, [graph]);
+
+  // hovering a Note Out input lights its whole path — every node and wire feeding it — and dims the rest
+  const { nodes, edges } = useMemo(() => {
+    const ns = (graph?.nodes ?? []) as Node[];
+    const es = (graph?.edges ?? []) as Edge[];
+    const out = graph?.nodes.find((n) => n.type === 'output');
+    if (!graph || !out || !hoverInput) return { nodes: ns, edges: es };
+    const path = upstreamOf(graph, out.id, hoverInput);
+    return {
+      nodes: ns.map((n) => ({ ...n, className: n.id === out.id ? 'path-end' : path.has(n.id) ? 'path-on' : 'path-off' })),
+      edges: es.map((e) => {
+        const on = path.has(e.source) && (path.has(e.target) || (e.target === out.id && e.targetHandle === hoverInput));
+        return { ...e, className: on ? 'path-on' : 'path-off', animated: on };
+      }),
+    };
+  }, [graph, hoverInput]);
+  // a new channel or a deleted Note Out leaves nothing to hover
+  useEffect(() => setHoverInput(null), [track?.id]);
 
   // refit whenever we switch tracks, and after structural edits (explode, collapse, blocks)
   useEffect(() => {
@@ -541,7 +574,7 @@ export function NodeEditor() {
       {/* Functions: the math takes the board's place; the board stays mounted underneath, so its view and selection survive */}
       {showMath && <ScoreMath detail={math.detail} onDetail={(detail) => setMath({ detail })} zoom={math.zoom} onZoom={onMathZoom} />}
       <div className="nodes-canvas" style={showMath ? { display: 'none' } : undefined}>
-        <GraphContext.Provider value={{ trackId: track.id, traces: render.traces, errors: render.errors }}>
+        <GraphContext.Provider value={{ trackId: track.id, traces: render.traces, errors: render.errors, hoverInput, setHoverInput, held }}>
           <ReactFlow
             nodes={nodes}
             edges={edges}

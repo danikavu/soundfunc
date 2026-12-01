@@ -1140,6 +1140,79 @@ button:focus-visible {
   border-color: var(--accent);
 }
 
+/* Note Out's inputs: hover lights the path feeding one, the padlock holds that path against Mutate */
+.port.out-in {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin: 0 calc(-1 * var(--sp-1));
+  padding: 0 var(--sp-1);
+  border-radius: 4px;
+  transition: background 0.15s, color 0.15s;
+}
+.port.out-in.hl {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.port.out-in.hl .react-flow__handle {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.port-lock {
+  margin-left: auto;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s, background 0.15s;
+}
+.port-lock + .port-lock {
+  margin-left: 0;
+}
+.port-del:hover {
+  color: var(--danger, #e5484d);
+}
+.port.out-in:hover .port-lock {
+  opacity: 0.6;
+}
+.port-lock:hover {
+  opacity: 1 !important;
+  background: var(--paper-2);
+}
+.port-lock.on {
+  opacity: 1;
+  color: var(--accent);
+}
+.port.out-in.held {
+  color: var(--accent);
+}
+.react-flow__node.path-off {
+  opacity: 0.3;
+  transition: opacity 0.15s;
+}
+.react-flow__node.path-on .fnode {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft), 0 0 14px var(--accent-soft);
+}
+.react-flow__edge.path-off {
+  opacity: 0.15;
+}
+.react-flow__edge.path-on .react-flow__edge-path {
+  stroke: var(--accent);
+  stroke-width: 2.5;
+}
+.fnode-head .lock.held {
+  opacity: 0.75;
+}
+
 .lock-status {
   display: flex;
   align-items: center;

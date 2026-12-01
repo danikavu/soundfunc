@@ -1,10 +1,10 @@
 import { createContext, Fragment, memo, useContext, useMemo, useState } from 'react';
 import { Handle, Position, useNodeConnections, type NodeProps } from '@xyflow/react';
-import { NODE_DEFS, sectionLengths, type Category, type NodeData, type ParamDef } from '../engine/graph';
+import { lockedInputs, NODE_DEFS, sectionLengths, upstreamOf, type Category, type GNode, type NodeData, type ParamDef } from '../engine/graph';
 import { useStore } from '../state/store';
 import { Icon, NumberField, TextField } from './ui';
 import { FormulaEditor, NODE_VARS } from './FormulaEditor';
-import { curveToFormula, explodeFormula } from '../engine/graphEdit';
+import { curveToFormula, explodeFormula, inputOnlyPath } from '../engine/graphEdit';
 import { CurveEditor } from './CurveEditor';
 import { toast } from './TopBar';
 import { docFor } from '../engine/nodeDocs';
@@ -25,6 +25,11 @@ export interface GraphCtx {
   trackId: string;
   traces: Map<string, number[]>;
   errors: Map<string, string>;
+  /** Note Out's input under the pointer: its whole path lights up */
+  hoverInput: string | null;
+  setHoverInput: (input: string | null) => void;
+  /** nodes held against Mutate by a locked Note Out input → which inputs hold them */
+  held: Map<string, string[]>;
 }
 export const GraphContext = createContext<GraphCtx | null>(null);
 
@@ -179,6 +184,73 @@ function InputPort({ id, label, doc }: { id: string; label: string; doc?: string
   );
 }
 
+/**
+ * A Note Out input: hovering lights up every node and wire feeding it; its padlock
+ * holds that whole path still against Mutate.
+ */
+function OutputPort({ id, label, doc, nodeId, locked }: { id: string; label: string; doc?: string; nodeId: string; locked: boolean }) {
+  const ctx = useContext(GraphContext)!;
+  const setInputLocked = useStore((s) => s.setInputLocked);
+  const deleteInputPaths = useStore((s) => s.deleteInputPaths);
+  const connected = useNodeConnections({ handleType: 'target', handleId: id }).length > 0;
+  const only = useStore((s) => {
+    const g = s.project.tracks.find((t) => t.id === ctx.trackId)?.graph;
+    return g ? inputOnlyPath(g, id).size : 0;
+  });
+  const fed = useStore((s) => {
+    const g = s.project.tracks.find((t) => t.id === ctx.trackId)?.graph;
+    // only nodes with settings — the ones Mutate could change
+    if (!g) return 0;
+    const path = upstreamOf(g, nodeId, id);
+    return g.nodes.filter((n) => path.has(n.id) && NODE_DEFS[n.type]?.params.length).length;
+  });
+  return (
+    <div
+      className={`port in out-in ${ctx.hoverInput === id ? 'hl' : ''} ${locked ? 'held' : ''}`}
+      data-tip={doc}
+      onMouseEnter={() => ctx.setHoverInput(id)}
+      onMouseLeave={() => ctx.setHoverInput(null)}
+    >
+      <Handle type="target" position={Position.Left} id={id} className={connected ? 'connected' : ''} />
+      {label}
+      {connected && (
+        <button
+          className="port-lock port-del nodrag"
+          aria-label={`Delete what feeds ${label}`}
+          title={`Delete ${label}’s path: its wire${only ? ` and the ${only} node${only === 1 ? '' : 's'} only it uses` : ''} (nodes shared with other inputs stay) — ⌘Z undoes`}
+          onClick={(e) => {
+            e.stopPropagation();
+            const n = deleteInputPaths(ctx.trackId, [id]);
+            ctx.setHoverInput(null);
+            toast(`Cleared ${label}${n ? ` — deleted ${n} node${n === 1 ? '' : 's'}` : ''} · ⌘Z to undo`);
+          }}
+        >
+          <Icon name="close" size={10} />
+        </button>
+      )}
+      <button
+        className={`port-lock nodrag ${locked ? 'on' : ''}`}
+        aria-pressed={locked}
+        aria-label={`${locked ? 'Unlock' : 'Lock'} ${label}`}
+        title={
+          locked
+            ? `${label} locked — Mutate leaves the ${fed} node${fed === 1 ? '' : 's'} feeding it alone. Click to unlock`
+            : fed
+              ? `Lock ${label}: Mutate leaves the ${fed} node${fed === 1 ? '' : 's'} feeding it alone`
+              : `Lock ${label}: nodes you wire into it are left alone by Mutate`
+        }
+        onClick={(e) => {
+          e.stopPropagation();
+          setInputLocked(ctx.trackId, id, !locked);
+          toast(locked ? `Unlocked ${label}` : `Locked ${label}${fed ? ` — ${fed} node${fed === 1 ? '' : 's'} held against Mutate` : ''}`);
+        }}
+      >
+        <Icon name={locked ? 'lock' : 'unlock'} size={10} />
+      </button>
+    </div>
+  );
+}
+
 export const FuncNode = memo(function FuncNode({ id, type, data }: NodeProps) {
   const ctx = useContext(GraphContext);
   const updateNodeData = useStore((s) => s.updateNodeData);
@@ -190,10 +262,18 @@ export const FuncNode = memo(function FuncNode({ id, type, data }: NodeProps) {
   const setAudition = useStore((s) => s.setAudition);
   const applyGraphEdit = useStore((s) => s.applyGraphEdit);
   const listening = useStore((s) => s.audition?.nodeId === id);
+  const copyLocks = useStore((s) => s.copyLocks);
+  const pasteLocks = useStore((s) => s.pasteLocks);
+  // copied locked inputs from another channel, ready to paste here
+  const clipLocks = useStore((s) => (type === 'output' && s.clipboard?.locks && s.clipboard.from !== ctx?.trackId ? s.clipboard.locks : null));
   const [helpOpen, setHelpOpen] = useState(false);
   const def = NODE_DEFS[type];
   if (!def || !ctx) return null;
   const d = data as NodeData;
+  const outLocked = type === 'output' ? lockedInputs({ data: d } as GNode) : [];
+  // held still by a locked Note Out input it feeds
+  const heldBy = ctx.held.get(id);
+  const heldNote = heldBy && `Held by Note Out’s locked ${heldBy.join(' & ')} — unlock ${heldBy.length > 1 ? 'them' : 'it'} there to mutate this node`;
   const color = CATEGORY_COLORS[def.category];
   const trace = ctx.traces.get(id) ?? [];
   const error = ctx.errors.get(id);
@@ -202,7 +282,7 @@ export const FuncNode = memo(function FuncNode({ id, type, data }: NodeProps) {
   for (const v of trace) (lo = Math.min(lo, v)), (hi = Math.max(hi, v));
 
   return (
-    <div className={`fnode ${error ? 'err' : ''} ${d.locked ? 'locked' : ''} ${listening ? 'listening' : ''}`} title={def.hint}>
+    <div className={`fnode ${error ? 'err' : ''} ${d.locked || heldBy ? 'locked' : ''} ${listening ? 'listening' : ''}`} title={def.hint}>
       <div className="fnode-head">
         <span className="dot" style={{ background: color }} />
         <b>{def.label}</b>
@@ -218,6 +298,26 @@ export const FuncNode = memo(function FuncNode({ id, type, data }: NodeProps) {
             onClick={() => setAudition(listening ? null : { trackId: ctx.trackId, nodeId: id })}
           >
             <Icon name="headphones" size={12} />
+          </button>
+        )}
+        {type === 'output' && outLocked.length > 0 && (
+          <button
+            className="lock nodrag"
+            title={`Copy the locked ${outLocked.join(', ')} with every node feeding them — paste onto another channel’s Note Out`}
+            aria-label="Copy locked inputs"
+            onClick={() => toast(copyLocks(ctx.trackId))}
+          >
+            <Icon name="copy" size={12} />
+          </button>
+        )}
+        {type === 'output' && clipLocks && (
+          <button
+            className="lock nodrag on"
+            title={`Paste the locked ${clipLocks.join(', ')} here: what feeds those inputs now is replaced, and they are locked (⌘V)`}
+            aria-label="Paste locked inputs"
+            onClick={() => toast(pasteLocks(ctx.trackId))}
+          >
+            <Icon name="paste" size={12} />
           </button>
         )}
         {type === 'expr' && (
@@ -247,12 +347,14 @@ export const FuncNode = memo(function FuncNode({ id, type, data }: NodeProps) {
         {def.params.length > 0 && (
           <button
             className="lock nodrag dice"
-            disabled={!!d.locked || channelLocked}
+            disabled={!!d.locked || !!heldBy || channelLocked}
             title={
               channelLocked
                 ? 'The channel is locked against Mutate — unlock it beside M / S'
                 : d.locked
                 ? 'Locked — unlock to mutate it'
+                : heldNote
+                ? heldNote
                 : `Mutate just this node — ${chaos < 0.35 ? 'harmonious' : chaos < 0.7 ? 'adventurous' : 'experimental'}, by the Mutate dial`
             }
             onClick={(e) => {
@@ -268,12 +370,12 @@ export const FuncNode = memo(function FuncNode({ id, type, data }: NodeProps) {
         )}
         {def.params.length > 0 && (
           <button
-            className={`lock nodrag ${d.locked ? 'on' : ''}`}
-            title={d.locked ? 'Locked — Mutate leaves this node alone. Click (or L) to unlock' : 'Lock against Mutate (L)'}
+            className={`lock nodrag ${d.locked ? 'on' : heldBy ? 'on held' : ''}`}
+            title={d.locked ? 'Locked — Mutate leaves this node alone. Click (or L) to unlock' : heldNote ? `${heldNote} · click to lock it on its own as well` : 'Lock against Mutate (L)'}
             aria-pressed={!!d.locked}
             onClick={() => setLocked(ctx.trackId, [id], !d.locked)}
           >
-            <Icon name={d.locked ? 'lock' : 'unlock'} size={12} />
+            <Icon name={d.locked || heldBy ? 'lock' : 'unlock'} size={12} />
           </button>
         )}
       </div>
@@ -281,9 +383,13 @@ export const FuncNode = memo(function FuncNode({ id, type, data }: NodeProps) {
       <div className="fnode-body">
         {def.inputs.length > 0 && (
           <div className="ports">
-            {def.inputs.map((p) => (
-              <InputPort key={p.id} id={p.id} label={p.label} doc={docFor(type, p.id)} />
-            ))}
+            {def.inputs.map((p) =>
+              type === 'output' ? (
+                <OutputPort key={p.id} id={p.id} label={p.label} doc={docFor(type, p.id)} nodeId={id} locked={outLocked.includes(p.id)} />
+              ) : (
+                <InputPort key={p.id} id={p.id} label={p.label} doc={docFor(type, p.id)} />
+              ),
+            )}
           </div>
         )}
         {type === 'number' && (
