@@ -1886,3 +1886,6 @@ body,
 .midi-roles .midi-adopt {
   margin-left: auto;
 }
+.midi-roles .midi-adopt + .midi-adopt {
+  margin-left: var(--sp-3);
+}

@@ -97,7 +97,8 @@ interface State {
    * plant channels read from a file (MIDI): never re-gridded — the song is fixed only when every
    * channel is the same allowed length, otherwise free, so each loops on its own as it was found
    */
-  plantImported: (channels: (Partial<Track> & { name: string; graph: Graph })[], song: Partial<Song>, opts: { layer: boolean; adoptSong: boolean; name: string }) => void;
+  /** `group`: the channels come in as one group, named after the file */
+  plantImported: (channels: (Partial<Track> & { name: string; graph: Graph })[], song: Partial<Song>, opts: { layer: boolean; adoptSong: boolean; name: string; group?: boolean }) => void;
   /** add some of a kit's tracks (e.g. just its drums) to the current garden */
   addKitTracks: (kit: string | Kit, trackIndexes: number[], adoptSong?: boolean) => void;
   duplicateTrack: (id: string) => void;
@@ -247,7 +248,7 @@ export const useStore = create<State>()(
           commit((p) => ({ ...p, tracks: [...p.tracks, track] }));
           set({ selectedTrackId: track.id });
         },
-        plantImported: (channels, fileSong, { layer, adoptSong, name }) => {
+        plantImported: (channels, fileSong, { layer, adoptSong, name, group }) => {
           const start = layer ? get().project.tracks.length : 0;
           // channels that bring a colour (the MIDI preview's) keep it; the rest get a fresh one
           const fresh = withNewColors(
@@ -259,7 +260,24 @@ export const useStore = create<State>()(
           // the song's Length is yours: an import never changes it — the channels fit into it
           const song: Song = { ...cur, ...withoutLength(adoptSong || !layer ? fileSong : {}), ...lengthOf(cur) };
           const fitted = tracks.map((t) => fitToSong(t, song));
-          commit((p) => ({ ...p, name: layer ? p.name : name, song, tracks: layer ? [...p.tracks, ...fitted] : fitted }));
+          // as a group: one new group named after the file (another name if a group already has it)
+          const kept = layer ? (get().project.groups ?? []) : [];
+          let g: Group | null = null;
+          if (group && fitted.length) {
+            const taken = new Set(kept.map((x) => x.name));
+            const base = name.trim() || 'Imported';
+            let label = base;
+            for (let n = 2; taken.has(label); n++) label = `${base} ${n}`;
+            g = { id: uid('group'), name: label };
+          }
+          const placed = g ? fitted.map((t) => ({ ...t, group: g!.id })) : fitted;
+          commit((p) => ({
+            ...p,
+            name: layer ? p.name : name,
+            song,
+            tracks: layer ? [...p.tracks, ...placed] : placed,
+            groups: g ? [...kept, g] : layer ? p.groups : [],
+          }));
           if (!layer) set({ currentProjectId: null });
           set({ selectedTrackId: tracks[0]?.id ?? get().selectedTrackId });
         },

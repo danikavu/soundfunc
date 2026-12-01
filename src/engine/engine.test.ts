@@ -1959,6 +1959,26 @@ describe('groups of channels', () => {
     useStore.setState({ project: { ...defaultProject(), tracks, groups: [] }, past: [], future: [], selectedTrackId: 'a', picked: [] });
   };
 
+  it('imports channels as one group named after the file, added or replacing, a second import of it numbered', () => {
+    const [base] = defaultProject().tracks;
+    const ch = (name: string) => ({ ...structuredClone(base), name });
+    fresh();
+    st().plantImported([ch('Piano'), ch('Bass')], {}, { layer: true, adoptSong: false, name: 'song', group: true });
+    expect(st().project.groups!.map((g) => g.name)).toEqual(['song']);
+    expect(st().project.tracks.filter((t) => t.group).map((t) => t.name)).toEqual(['Piano', 'Bass']);
+    expect(st().project.tracks.slice(0, 5).every((t) => !t.group)).toBe(true);
+    st().plantImported([ch('Lead')], {}, { layer: true, adoptSong: false, name: 'song', group: true });
+    expect(st().project.groups!.map((g) => g.name)).toEqual(['song', 'song 2']);
+    // without the option: no group
+    st().plantImported([ch('Pad')], {}, { layer: true, adoptSong: false, name: 'song' });
+    expect(st().project.tracks.at(-1)!.group).toBeUndefined();
+    expect(st().project.groups).toHaveLength(2);
+    // replacing the track: the old groups go, the new one is the only one
+    st().plantImported([ch('Piano'), ch('Bass')], {}, { layer: false, adoptSong: false, name: 'other', group: true });
+    expect(st().project.groups!.map((g) => g.name)).toEqual(['other']);
+    expect(st().project.tracks.every((t) => t.group === st().project.groups![0].id)).toBe(true);
+  });
+
   it('gathers a group where its first channel is, names it, and lets it go', () => {
     fresh();
     const g = st().groupTracks(['b', 'e'])!;

@@ -31,6 +31,8 @@ interface Remembered {
   snap: Snap;
   skip: string[];
   adoptSong: boolean;
+  /** brought in as one group */
+  asGroup?: boolean;
   at: number;
 }
 const MEMORY = 'sf.midiImports';
@@ -105,9 +107,10 @@ function MidiSheet({ file }: { file: OpenFile }) {
   // channels left out, by part and name — kept when the options re-make the channels
   const [skip, setSkip] = useState<Set<string>>(() => new Set(last?.skip ?? []));
   const [adoptSong, setAdoptSong] = useState(() => last?.adoptSong ?? true);
+  const [asGroup, setAsGroup] = useState(() => last?.asGroup ?? false);
   const close = () => useMidiImport.setState({ file: null });
   // every choice is kept for this file as it is made
-  useEffect(() => remember(file.key, { opts, range, snap, skip: [...skip], adoptSong }), [file.key, opts, range, snap, skip, adoptSong]);
+  useEffect(() => remember(file.key, { opts, range, snap, skip: [...skip], adoptSong, asGroup }), [file.key, opts, range, snap, skip, adoptSong, asGroup]);
 
   const result = useMemo(() => (range ? midiToFunctions(file.data, { ...opts, fromBeat: range[0], toBeat: range[1] }, file.name) : null), [file, opts, range]);
   useEffect(() => {
@@ -151,10 +154,10 @@ function MidiSheet({ file }: { file: OpenFile }) {
     plantImported(
       chosen.map((c) => c.template),
       song,
-      { layer, adoptSong, name: result.name },
+      { layer, adoptSong, name: result.name, group: asGroup },
     );
     close();
-    toast(`${layer ? 'Added' : 'Planted'} ${chosen.length} channel${chosen.length === 1 ? '' : 's'} from “${file.name}” — ⌘Z to undo`);
+    toast(`${layer ? 'Added' : 'Planted'} ${chosen.length} channel${chosen.length === 1 ? '' : 's'}${asGroup ? ' as a group' : ''} from “${file.name}” — ⌘Z to undo`);
   };
   const report = result?.report;
   const song = result?.song;
@@ -339,6 +342,9 @@ function MidiSheet({ file }: { file: OpenFile }) {
             )}
             <label className="row midi-adopt" title="The channels are written in the file’s key and against its chords; without them their notes follow your song instead (the song’s Length never changes)">
               <input type="checkbox" checked={adoptSong} onChange={(e) => setAdoptSong(e.target.checked)} /> Use the file’s tempo, key &amp; chords
+            </label>
+            <label className="row midi-adopt" title="The channels come in together as one group in the channel list, named after the piece (another number if that name is taken) — fold it, mute or solo it, or delete it as one">
+              <input type="checkbox" checked={asGroup} onChange={(e) => setAsGroup(e.target.checked)} /> Import as group
             </label>
           </div>
           <ul className="midi-channels">
