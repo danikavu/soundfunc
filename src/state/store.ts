@@ -7,10 +7,10 @@ import { applyGrid, gridOf, type Grid } from '../engine/steps';
 import type { SavedFunction } from './library';
 import { defaultProject, KITS, pickColor, PRESETS, trackFromPreset, trackFromTemplate, uid, type Kit } from '../engine/presets';
 import { mutateHarmony, mutateOneNode, mutateTrack } from '../engine/mutate';
-import { blockFromSelection, insertBlock, type Block } from '../engine/graphEdit';
+import { blockFromSelection, deleteInputPath, insertBlock, lockedPathsBlock, pasteLockedPaths, type Block } from '../engine/graphEdit';
 import { formulaNames, isDrum, normalizeProject, songGridLength, tidyGroups, type Group, type Project, type Slider, type Song, type Track } from '../engine/project';
 import { CONSTANTS, FUNCTIONS, renameVariable } from '../engine/expr';
-import { ctxVars } from '../engine/graph';
+import { ctxVars, lockedInputs } from '../engine/graph';
 
 const HISTORY_LIMIT = 80;
 
@@ -19,6 +19,8 @@ export interface NodeClip {
   sliders: Slider[];
   /** the track it was copied from */
   from: string;
+  /** copied from Note Out: the locked inputs whose paths these are — pasting replaces those inputs and locks them */
+  locks?: string[];
 }
 
 export type TrackEdit = Partial<Track> | ((t: Track) => Partial<Track>);
@@ -112,6 +114,12 @@ interface State {
   copyNodes: (trackId: string, ids: string[]) => number;
   /** paste the clipboard into a track; returns how many nodes landed, or an error */
   pasteNodes: (trackId: string, at?: { x: number; y: number }) => number | string;
+  /** clear Note Out inputs: their wires and every node only they use; returns how many nodes went */
+  deleteInputPaths: (trackId: string, inputs: string[]) => number;
+  /** copy Note Out's locked inputs with every node feeding them; returns what was copied, for a toast */
+  copyLocks: (trackId: string) => string;
+  /** paste copied locked inputs into a track's Note Out, replacing what fed them; returns a toast */
+  pasteLocks: (trackId: string) => string;
   /** mutate one node by the randomizer dial; false if nothing changed */
   mutateNode: (trackId: string, nodeId: string) => boolean;
   removeTrack: (id: string) => void;
@@ -127,6 +135,8 @@ interface State {
   updateNodeData: (trackId: string, nodeId: string, patch: NodeData) => void;
   /** lock / unlock nodes against the randomizer (one undo step) */
   setLocked: (trackId: string, nodeIds: string[] | 'all', locked: boolean) => void;
+  /** lock one Note Out input: every node wired into it, however deep, is left alone by Mutate */
+  setInputLocked: (trackId: string, input: string, locked: boolean) => void;
   loadProject: (p: Project, savedId?: string | null) => void;
   resetProject: () => void;
   toggleTheme: () => void;
@@ -402,6 +412,38 @@ export const useStore = create<State>()(
           if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('sf-fit'));
           return r.ids.length;
         },
+        deleteInputPaths: (trackId, inputs) => {
+          const t = get().project.tracks.find((x) => x.id === trackId);
+          if (!t) return 0;
+          const r = deleteInputPath(t.graph, inputs);
+          commit(mapTrack(trackId, (x) => ({ ...x, graph: r.graph })));
+          return r.removed;
+        },
+        copyLocks: (trackId) => {
+          const t = get().project.tracks.find((x) => x.id === trackId);
+          if (!t) return 'No channel';
+          const { block, inputs } = lockedPathsBlock(t.graph);
+          if (!inputs.length) return 'Nothing locked — lock an input on Note Out first';
+          const used = block ? formulaNames({ nodes: block.nodes, edges: [] }) : new Set<string>();
+          const empty: Block = { id: 'locks', name: 'locks', description: '', nodes: [], edges: [], toOutput: [] };
+          set({ clipboard: { block: block ?? empty, sliders: t.sliders.filter((sl) => used.has(sl.name)).map((sl) => ({ ...sl })), from: trackId, locks: inputs } });
+          const n = block?.nodes.length ?? 0;
+          return `Copied the locked ${inputs.join(', ')}${n ? ` with ${n} node${n > 1 ? 's' : ''}` : ''} — open another channel and paste on its Note Out (or ⌘V)`;
+        },
+        pasteLocks: (trackId) => {
+          const clip = get().clipboard;
+          const t = get().project.tracks.find((x) => x.id === trackId);
+          if (!clip?.locks) return 'No locked inputs copied — use the copy button on a Note Out';
+          if (!t) return 'No channel';
+          const b = clip.block.nodes.length ? clip.block : null;
+          const at = b ? { x: Math.min(...b.nodes.map((n) => n.position.x)), y: Math.min(...b.nodes.map((n) => n.position.y)) } : { x: 0, y: 0 };
+          const r = pasteLockedPaths(t.graph, b, clip.locks, at);
+          if ('error' in r) return r.error;
+          const missing = clip.sliders.filter((sl) => !t.sliders.some((x) => x.name === sl.name));
+          commit(mapTrack(trackId, (x) => ({ ...x, graph: r.graph, sliders: [...x.sliders, ...missing] })));
+          if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('sf-fit'));
+          return `Pasted the locked ${clip.locks.join(', ')} into ${t.name}${r.ids.length ? ` · ${r.ids.length} node${r.ids.length > 1 ? 's' : ''}` : ''}${missing.length ? ' · with their sliders' : ''} — ⌘Z to undo`;
+        },
         mutateNode: (trackId, nodeId) => {
           const { project, chaos } = get();
           const t = project.tracks.find((x) => x.id === trackId);
@@ -453,7 +495,28 @@ export const useStore = create<State>()(
               ...t,
               graph: {
                 ...t.graph,
-                nodes: t.graph.nodes.map((n) => (nodeIds === 'all' || nodeIds.includes(n.id) ? { ...n, data: { ...n.data, locked } } : n)),
+                nodes: t.graph.nodes.map((n) =>
+                  // "Unlock all" frees Note Out's locked inputs too
+                  n.type === 'output' && nodeIds === 'all' && !locked
+                    ? { ...n, data: { ...n.data, lockedInputs: '' } }
+                    : nodeIds === 'all' || nodeIds.includes(n.id)
+                      ? { ...n, data: { ...n.data, locked } }
+                      : n,
+                ),
+              },
+            })),
+          ),
+        setInputLocked: (trackId, input, locked) =>
+          commit(
+            mapTrack(trackId, (t) => ({
+              ...t,
+              graph: {
+                ...t.graph,
+                nodes: t.graph.nodes.map((n) => {
+                  if (n.type !== 'output') return n;
+                  const rest = lockedInputs(n).filter((h) => h !== input);
+                  return { ...n, data: { ...n.data, lockedInputs: (locked ? [...rest, input] : rest).join(',') } };
+                }),
               },
             })),
           ),

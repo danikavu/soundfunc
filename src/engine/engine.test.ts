@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { compile, compileAst, parse, tryCompile } from './expr';
 import { compose, toSource, toTex, trackCode } from './symbolic';
-import { compileGraph, euclid, evalCurve, NODE_DEFS, parseCurve } from './graph';
+import { compileGraph, euclid, evalCurve, inputLockedNodes, lockedInputs, NODE_DEFS, parseCurve, upstreamOf } from './graph';
 import { docFor } from './nodeDocs';
 import { exportMidi, collectNotes, simplifyCurve, CURVE_TOLERANCE } from './midi';
 import { groupRuns, patternBeats, songWindows, stretchOf } from './project';
@@ -87,7 +87,7 @@ import { WAVE_VOICES, timbreHarmonics, timbreSamples, waveVoiceOf } from './timb
 import { PATCHES, applySauce, cutoffHz, drumOf, surprise, synthOf } from './synth';
 import { WAVEFORMS, type Waveform } from './project';
 import { fitToSpan, importedPitch, importMath } from './importMath';
-import { auditionGraph, blockFromSelection, collapseNodes, curveToFormula, explodeFormula, insertBlock } from './graphEdit';
+import { auditionGraph, blockFromSelection, collapseNodes, curveToFormula, deleteInputPath, explodeFormula, inputOnlyPath, insertBlock, lockedPathsBlock, pasteLockedPaths } from './graphEdit';
 import { BLOCKS } from './blocks';
 import { Take, jamMidi, jamWav } from './jam';
 import { applyGrid } from './steps';
@@ -338,6 +338,70 @@ describe('randomizer', () => {
     const t = trackFromPreset(ALL_PRESETS.find((p) => p.id === 'pond')!, 0);
     t.graph.nodes = t.graph.nodes.map((n) => ({ ...n, data: { ...n.data, locked: true } }));
     expect(mutateTrack(t, defaultProject().song, 0.9, 7).track.graph).toEqual(t.graph);
+  });
+  it('deleting a Note Out input’s path takes its wire and the nodes only it uses, never shared ones', () => {
+    const t = trackFromPreset(ALL_PRESETS.find((p) => p.id === 'fib')!, 0);
+    const g = t.graph;
+    const out = g.nodes.find((n) => n.type === 'output')!;
+    const ins = [...new Set(g.edges.filter((e) => e.target === out.id).map((e) => String(e.targetHandle)))];
+    expect(ins.length).toBeGreaterThan(1);
+    for (const h of ins) {
+      const only = inputOnlyPath(g, h);
+      const r = deleteInputPath(g, [h]);
+      expect(r.removed).toBe(only.size);
+      expect(r.graph.edges.some((e) => e.target === out.id && e.targetHandle === h)).toBe(false);
+      // the other inputs keep every node feeding them
+      for (const o of ins.filter((x) => x !== h)) expect(upstreamOf(r.graph, out.id, o)).toEqual(upstreamOf(g, out.id, o));
+      expect(r.graph.edges.every((e) => r.graph.nodes.some((n) => n.id === e.source) && r.graph.nodes.some((n) => n.id === e.target))).toBe(true);
+    }
+    // clearing every input leaves only Note Out
+    expect(deleteInputPath(g, ins).graph.nodes.filter((n) => upstreamOf(g, out.id).has(n.id))).toEqual([]);
+  });
+  it('locked inputs copy with their paths and paste onto another Note Out, replacing what fed them and locking them', () => {
+    const song = defaultProject().song;
+    const src = trackFromPreset(ALL_PRESETS.find((p) => p.id === 'fib')!, 0);
+    const dst = trackFromPreset(ALL_PRESETS.find((p) => p.id === 'pond')!, 1);
+    const sOut = src.graph.nodes.find((n) => n.type === 'output')!;
+    src.graph = { ...src.graph, nodes: src.graph.nodes.map((n) => (n === sOut ? { ...n, data: { ...n.data, lockedInputs: 'pitch' } } : n)) };
+    const { block, inputs } = lockedPathsBlock(src.graph);
+    expect(inputs).toEqual(['pitch']);
+    expect(block!.toOutput!.map((w) => w.port)).toEqual(['pitch']);
+    const dOut = dst.graph.nodes.find((n) => n.type === 'output')!;
+    const keep = [...new Set(dst.graph.edges.filter((e) => e.target === dOut.id && e.targetHandle !== 'pitch').map((e) => String(e.targetHandle)))];
+    const r = pasteLockedPaths(dst.graph, block, inputs, { x: 0, y: 0 });
+    if ('error' in r) throw new Error(r.error);
+    const pasted: Track = { ...dst, graph: r.graph };
+    expect(lockedInputs(r.graph.nodes.find((n) => n.type === 'output'))).toEqual(['pitch']);
+    // one wire into pitch, from the pasted nodes; the other inputs untouched
+    const into = r.graph.edges.filter((e) => e.target === dOut.id && e.targetHandle === 'pitch');
+    expect(into).toHaveLength(1);
+    expect(r.ids).toContain(into[0].source);
+    for (const h of keep) expect(upstreamOf(r.graph, dOut.id, h)).toEqual(upstreamOf(dst.graph, dOut.id, h));
+    // the pasted channel still plays, without errors
+    const r2 = renderTrack(pasted, song);
+    expect(r2.errors.size).toBe(0);
+    expect(r2.notes.length).toBeGreaterThan(0);
+    // and Mutate holds the pasted path
+    expect([...inputLockedNodes(r.graph)].sort()).toEqual([...upstreamOf(r.graph, dOut.id, 'pitch')].sort());
+  });
+  it('a locked Note Out input holds every node feeding it, however deep, and nothing else', () => {
+    const song = defaultProject().song;
+    const t = trackFromPreset(ALL_PRESETS.find((p) => p.id === 'fib')!, 0);
+    const out = t.graph.nodes.find((n) => n.type === 'output')!;
+    const wired = [...new Set(t.graph.edges.filter((e) => e.target === out.id).map((e) => e.targetHandle!))];
+    // lock every wired input: the whole graph that reaches the sound stays put
+    const all: Track = { ...t, graph: { ...t.graph, nodes: t.graph.nodes.map((n) => (n === out ? { ...n, data: { ...n.data, lockedInputs: wired.join(',') } } : n)) } };
+    const reach = new Set(wired.flatMap((h) => [...upstreamOf(t.graph, out.id, h)]));
+    expect([...inputLockedNodes(all.graph)].sort()).toEqual([...reach].sort());
+    for (let seed = 1; seed <= 6; seed++) {
+      const m = mutateTrack(all, song, 0.9, seed).track.graph;
+      for (const id of reach) expect(m.nodes.find((n) => n.id === id)!.data).toEqual(all.graph.nodes.find((n) => n.id === id)!.data);
+    }
+    for (const id of reach) if (NODE_DEFS[t.graph.nodes.find((n) => n.id === id)!.type].params.length) expect(mutateOneNode(all, song, id, 0.5, 1).track).toBe(all);
+    // lock only pitch: what feeds pitch alone is held, the rest may still move
+    const pitch: Track = { ...t, graph: { ...t.graph, nodes: t.graph.nodes.map((n) => (n === out ? { ...n, data: { ...n.data, lockedInputs: 'pitch' } } : n)) } };
+    expect(inputLockedNodes(pitch.graph)).toEqual(upstreamOf(t.graph, out.id, 'pitch'));
+    expect(lockedInputs(pitch.graph.nodes.find((n) => n.type === 'output'))).toEqual(['pitch']);
   });
   it('harmonious mode stays closer to chord tones than experimental', () => {
     const song = { ...defaultProject().song, root: 0, scale: 'major', harmony: 'pick(bar, 0, 3, 4, 0)' };
