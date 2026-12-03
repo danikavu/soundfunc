@@ -3,6 +3,7 @@ import { engine } from '../engine/audio';
 import { CONSTANTS, FUNCTIONS } from '../engine/expr';
 import { PITCH_MODES, midiToName, type PitchMode } from '../engine/music';
 import { CHANNEL_PALETTE, TRACK_COLORS } from '../engine/presets';
+import { RANGES, SCHEMES, randomPalette, spread } from '../engine/palette';
 import { DRUMS, SONG_DEFAULTS, STRETCH_MAX, STRETCH_MIN, TRACK_DEFAULTS, WAVEFORMS, isDrum, keyLabel, patternBeats, stretchOf, voiceLabel, type PlayMode, type Track, type Waveform } from '../engine/project';
 import { readVoiceFile, useLibrary, voiceFile, voiceOf, wearsVoice, type Voice } from '../state/library';
 import { mutateTimbre } from '../engine/mutate';
@@ -691,16 +692,23 @@ function ChannelGrid() {
 
 const swatch = (c: string, on: boolean) => ({ background: c, border: 'none', cursor: 'pointer', width: 16, height: 13, outline: on ? '1.5px solid var(--ink)' : 'none', outlineOffset: 2 });
 
-/** The basic colours, the channel's own colour if it is another, and a palette with every colour — plus any colour at all. */
-function ColorRow({ color, onColor }: { color: string; onColor: (c: string) => void }) {
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+/**
+ * The basic colours, the channel's own colour if it is another, and a palette with every colour — plus
+ * any colour at all. With several channels selected, a second box colours them together.
+ */
+function ColorRow({ color, onColor, group }: { color: string; onColor: (c: string) => void; group?: Track[] }) {
+  const [pos, setPos] = useState<{ left: number; top: number; kind: 'more' | 'group' } | null>(null);
   const btn = useRef<HTMLButtonElement>(null);
+  const groupBtn = useRef<HTMLButtonElement>(null);
   const pop = useRef<HTMLDivElement>(null);
   const lower = color.toLowerCase();
   const isBasic = TRACK_COLORS.includes(lower);
   useEffect(() => {
     if (!pos) return;
-    const close = (e: MouseEvent) => !pop.current?.contains(e.target as Node) && !btn.current?.contains(e.target as Node) && setPos(null);
+    const close = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (!pop.current?.contains(t) && !btn.current?.contains(t) && !groupBtn.current?.contains(t)) setPos(null);
+    };
     const esc = (e: KeyboardEvent) => e.key === 'Escape' && setPos(null);
     window.addEventListener('mousedown', close);
     window.addEventListener('keydown', esc);
@@ -709,21 +717,37 @@ function ColorRow({ color, onColor }: { color: string; onColor: (c: string) => v
       window.removeEventListener('keydown', esc);
     };
   }, [pos]);
-  const open = () => {
-    const r = btn.current!.getBoundingClientRect();
+  const toggle = (kind: 'more' | 'group') => {
+    if (pos?.kind === kind) return setPos(null);
+    const r = (kind === 'more' ? btn : groupBtn).current!.getBoundingClientRect();
     const W = 236;
-    setPos({ left: Math.min(Math.max(8, r.right - W), window.innerWidth - W - 8), top: r.bottom + 8 });
+    setPos({ left: Math.min(Math.max(8, r.right - W), window.innerWidth - W - 8), top: r.bottom + 8, kind });
   };
+  const many = !!group && group.length > 1;
   return (
     <div className="row color-row" style={{ gap: 6, marginBottom: 4 }}>
       {TRACK_COLORS.map((c) => (
         <button key={c} onClick={() => onColor(c)} className="stone" style={swatch(c, c === lower)} aria-label={`color ${c}`} />
       ))}
       {!isBasic && <button className="stone" style={swatch(color, true)} aria-label={`color ${color} (this channel's)`} title="This channel’s colour" />}
-      <button ref={btn} className={`color-more ${pos ? 'on' : ''}`} onClick={() => (pos ? setPos(null) : open())} aria-label="More colours" aria-expanded={!!pos} title="More colours">
+      <button ref={btn} className={`color-more ${pos?.kind === 'more' ? 'on' : ''}`} onClick={() => toggle('more')} aria-label="More colours" aria-expanded={pos?.kind === 'more'} title="More colours">
         <Icon name="plus" size={11} />
       </button>
-      {pos && (
+      {many && (
+        <button
+          ref={groupBtn}
+          className={`color-more color-group ${pos?.kind === 'group' ? 'on' : ''}`}
+          onClick={() => toggle('group')}
+          aria-label={`Colour the ${group!.length} channels together`}
+          aria-expanded={pos?.kind === 'group'}
+          title={`Colour the ${group!.length} channels together — a range or a random palette`}
+        >
+          {group!.slice(0, 3).map((t) => (
+            <i key={t.id} style={{ background: t.color }} />
+          ))}
+        </button>
+      )}
+      {pos?.kind === 'more' && (
         <div ref={pop} className="color-pop" style={{ left: pos.left, top: pos.top }} role="dialog" aria-label="Colour palette">
           <div className="color-grid">
             {CHANNEL_PALETTE.map((c) => (
@@ -745,7 +769,77 @@ function ColorRow({ color, onColor }: { color: string; onColor: (c: string) => v
           </label>
         </div>
       )}
+      {pos?.kind === 'group' && many && (
+        <div ref={pop} className="color-pop" style={{ left: pos.left, top: pos.top }} role="dialog" aria-label="Colour the channels together">
+          <GroupColours tracks={group!} />
+        </div>
+      )}
     </div>
+  );
+}
+
+/**
+ * Several channels coloured together, in channel-list order and one undo step: a range spread from
+ * its first colour to its last, a range of your own (from → to), or a random palette on a colour scheme.
+ */
+function GroupColours({ tracks }: { tracks: Track[] }) {
+  const setColors = useStore((s) => s.setColors);
+  const checkpoint = useStore((s) => s.checkpoint);
+  const [from, setFrom] = useState(() => tracks[0]?.color ?? '#ffb35c');
+  const [to, setTo] = useState(() => tracks[tracks.length - 1]?.color ?? '#6a7cf5');
+  const [picked, setPicked] = useState<string | null>(null);
+  const n = tracks.length;
+  const apply = (colors: string[], record = true) => setColors(Object.fromEntries(tracks.map((t, i) => [t.id, colors[i]])), record);
+  // dragging a picker: one undo step for the whole drag (taken when it opens)
+  const live = (a: string, b: string) => (setPicked(null), apply(spread(a, b, n), false));
+  return (
+    <>
+      <div className="color-ranges">
+        {RANGES.map((r) => (
+          <button
+            key={r.name}
+            className={`color-range ${picked === r.name ? 'on' : ''}`}
+            title={`${r.name} — spread across the ${n} channels`}
+            aria-label={`${r.name} range`}
+            onClick={() => {
+              setFrom(r.from);
+              setTo(r.to);
+              setPicked(r.name);
+              apply(spread(r.from, r.to, n));
+              toast(`${r.name} across ${n} channels — ⌘Z undoes`);
+            }}
+          >
+            {spread(r.from, r.to, 8).map((c, i) => (
+              <i key={i} className="color-cell" style={{ background: c }} />
+            ))}
+          </button>
+        ))}
+      </div>
+      <div className="color-custom">
+        <span>From → to</span>
+        <span className="row" style={{ gap: 6 }}>
+          <input type="color" value={from} onFocus={checkpoint} onClick={checkpoint} aria-label="Range from" title="From — the first channel’s colour" onChange={(e) => (setFrom(e.target.value), live(e.target.value, to))} />
+          <input type="color" value={to} onFocus={checkpoint} onClick={checkpoint} aria-label="Range to" title="To — the last channel’s colour" onChange={(e) => (setTo(e.target.value), live(from, e.target.value))} />
+        </span>
+      </div>
+      <div className="color-custom">
+        <span>Random palette</span>
+        <button
+          className="btn small"
+          title="A random palette on a colour scheme — roll again for another"
+          onClick={() => {
+            const r = randomPalette(n);
+            apply(r.colors);
+            setFrom(r.colors[0]);
+            setTo(r.colors[n - 1]);
+            setPicked(null);
+            toast(`Random palette — ${SCHEMES[r.scheme]} · roll again for another, ⌘Z undoes`);
+          }}
+        >
+          <Icon name="dice" size={12} /> Roll
+        </button>
+      </div>
+    </>
   );
 }
 
@@ -753,7 +847,8 @@ function ChannelTab() {
   const track = useSelectedTrack()!;
   const { project, updateTrack, setSong, duplicateTrack, removeTrack, duplicateTracks, removeTracks, checkpoint } = useStore();
   const { all, alike } = useEdit();
-  const ids = usePicked().map((t) => t.id);
+  const picked = usePicked();
+  const ids = picked.map((t) => t.id);
   const many = ids.length > 1;
   const render = getRender(track, project.song);
   const drum = isDrum(track.waveform);
@@ -762,7 +857,7 @@ function ChannelTab() {
   return (
     <>
       <TextField className="track-title" value={track.name} onFocus={checkpoint} onValue={(name) => updateTrack(track.id, { name }, false)} />
-      <ColorRow color={track.color} onColor={(color) => all({ color })} />
+      <ColorRow color={track.color} onColor={(color) => all({ color })} group={many ? picked : undefined} />
       <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>
         {glide ? 'continuous glide' : `${render.notes.length} ${drum ? 'hits' : 'notes'}`} · {keyLabel(project.song)}
       </div>

@@ -1113,6 +1113,48 @@ body,
   cursor: pointer;
 }
 
+.color-more.color-group {
+  width: auto;
+  display: inline-flex;
+  gap: 1px;
+  padding: 0 2px;
+}
+.color-group i {
+  width: 4px;
+  height: 10px;
+}
+/* a ready-made range: a row of cells like the palette's, the whole row one button */
+.color-ranges {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+.color-range {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: var(--sp-2);
+  padding: 2px;
+  border: 1px solid transparent;
+  border-radius: 1px;
+  background: none;
+  cursor: pointer;
+}
+.color-range .color-cell {
+  aspect-ratio: auto;
+  height: 14px;
+}
+.color-range:hover {
+  border-color: var(--edge);
+  background: var(--paper-2);
+}
+.color-range.on {
+  outline: 1.5px solid var(--ink);
+  outline-offset: 1px;
+}
+.color-range:hover .color-cell {
+  transform: none;
+}
+
 /* scrolling a list stops at its ends instead of carrying on into the panel or the page */
 .dropdown-pop,
 .menu-pop,

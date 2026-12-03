@@ -44,6 +44,8 @@ interface State {
   setProjectName: (name: string) => void;
   setSong: (patch: Partial<Song>, record?: boolean) => void;
   updateTrack: (id: string, patch: Partial<Track>, record?: boolean) => void;
+  /** give channels their own colours, in one undo step */
+  setColors: (colors: Record<string, string>, record?: boolean) => void;
   selectTrack: (id: string) => void;
   /** the channels selected together (see pickedIds; empty = just the selected one) */
   picked: string[];
@@ -182,6 +184,7 @@ export const useStore = create<State>()(
         setProjectName: (name) => commit((p) => ({ ...p, name }), false),
         setSong: (patch, record = true) => commit((p) => ({ ...p, song: { ...p.song, ...patch } }), record),
         updateTrack: (id, patch, record = true) => commit(mapTrack(id, (t) => ({ ...t, ...patch })), record),
+        setColors: (colors, record = true) => commit((p) => ({ ...p, tracks: p.tracks.map((t) => (colors[t.id] ? { ...t, color: colors[t.id] } : t)) }), record),
         selectTrack: (id) => set({ selectedTrackId: id, picked: [] }),
         picked: [],
         pickTrack: (id, how) => {
