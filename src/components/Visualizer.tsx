@@ -9,7 +9,8 @@ import { Pixelator } from './pixelate';
 import { POP_SECONDS, burnCord, pop, sparkHead } from './fuse';
 import { BACKDROP_STYLES, BackdropMemory, drawBackdrop, type BackdropFrame, type BackdropStyle } from './backdrop';
 
-type Mode = 'score' | 'function';
+/** the Highway is drawn only for a video */
+type Mode = 'score' | 'function' | 'highway';
 
 /** the backdrop: the live sound as a figure filling the view behind the Score and Function — remembered */
 const BACKDROP_KEY = 'sf.scoreBackdrop';
@@ -166,6 +167,291 @@ function passLoops(track: Track, song: Song, offset: number, total: number, with
     out.push({ k, at: k * len - offset, r: k === 0 && withTraces ? withTraces : renderTrack(track, song, k, false) });
   }
   return out;
+}
+
+/** the Highway: how sharply the road recedes (the far end is 1 / (1 + K) as wide as the strike line) */
+const HIGHWAY_K = 3;
+
+interface HighwayIn {
+  melodic: ScoreItem[];
+  drums: ScoreItem[];
+  total: number;
+  lo: number;
+  hi: number;
+  /** where the playhead is in the pass (beats), or null when stopped */
+  playBeat: number | null;
+  levelOf: (id: string) => number;
+  secPerBeat: number;
+  swell: number;
+  song: Song;
+  offset: number;
+}
+
+/** the whole pass, drawn small: kept while the score and the size stay the same */
+const mapCache = new WeakMap<object, { key: string; img: HTMLCanvasElement }>();
+
+/**
+ * The Highway: the notes come down a road towards a strike line near the bottom — pitch across,
+ * time into the distance, a few seconds ahead — so a song of any length reads at one size. A thin map
+ * of the whole pass under it shows where you are. Drawn quiet: hairlines, soft fades, a gentle flash on the line.
+ */
+function drawHighway(g: CanvasRenderingContext2D, W: number, H: number, dpr: number, P: Palette, o: HighwayIn, score: object): Pick<BackdropFrame, 'area' | 'playX' | 'sparks'> {
+  const { melodic, drums, total, lo, hi, playBeat, levelOf, secPerBeat, swell } = o;
+  const pb = playBeat ?? 0;
+  // a few seconds ahead, whatever the tempo (from 1½ to 4 bars), and a breath behind the line
+  const ahead = Math.min(16, Math.max(6, 3.2 / secPerBeat));
+  const behind = Math.min(1, ahead * 0.07);
+  const K = HIGHWAY_K, s1 = 1 / (1 + K);
+  const mapH = Math.max(14, Math.round(H * 0.045));
+  const padX = Math.round(W * 0.04);
+  const mapY = H - mapH - Math.round(H * 0.025);
+  const horizon = Math.round(H * 0.07);
+  const strike = Math.round(mapY - H * 0.1);
+  const roadW = W - padX * 2;
+  const cx = W / 2;
+  // depth: z = 0 on the strike line, 1 at the far end; below the line, a short straight stretch fading out
+  const zMin = -behind / ahead;
+  const past = Math.round((mapY - strike) * 0.35);
+  const sc = (z: number) => (z >= 0 ? 1 / (1 + K * z) : 1 + 0.06 * (z / zMin));
+  const yAt = (z: number) => (z >= 0 ? horizon + ((strike - horizon) * (sc(z) - s1)) / (1 - s1) : strike + past * (z / zMin));
+  const xAt = (u: number, z: number) => cx + (u - 0.5) * roadW * sc(z);
+  const zOf = (d: number) => d / ahead;
+  /** how much is seen at this depth: fading into the distance, and below the line */
+  const fade = (z: number) => (z >= 0 ? 1 - 0.85 * z * z : Math.max(0, 1 + z / -zMin));
+
+  // the columns: melodic pitches across the road, then a narrow lane for each drum
+  const rows = hi - lo + 1;
+  const dl = drums.length ? Math.min(0.07, 0.3 / drums.length) : 0;
+  const gap = melodic.length && drums.length ? 0.03 : 0;
+  const mEnd = melodic.length ? 1 - drums.length * dl - gap : 0;
+  const laneW = drums.length && !melodic.length ? 1 / drums.length : dl;
+  const drumU = (i: number) => mEnd + gap + (i + 0.5) * laneW;
+  const pitchU = (m: number) => ((m - lo + 0.5) / rows) * mEnd;
+  const colW = mEnd / rows;
+
+  const quad = (u: number, half: number, z0: number, z1: number) => {
+    g.beginPath();
+    g.moveTo(xAt(u - half, z0), yAt(z0));
+    g.lineTo(xAt(u + half, z0), yAt(z0));
+    g.lineTo(xAt(u + half, z1), yAt(z1));
+    g.lineTo(xAt(u - half, z1), yAt(z1));
+    g.closePath();
+  };
+
+  // the road: two edges, a hairline for each root pitch and each drum lane, faint bar lines across
+  g.lineWidth = 1;
+  g.strokeStyle = P.ink3;
+  for (const u of [0, 1]) {
+    g.globalAlpha = 0.28;
+    g.beginPath();
+    g.moveTo(xAt(u, 0), yAt(0));
+    g.lineTo(xAt(u, 1), yAt(1));
+    g.stroke();
+    g.globalAlpha = 0.1;
+    g.beginPath();
+    g.moveTo(xAt(u, 0), yAt(0));
+    g.lineTo(xAt(u, zMin), yAt(zMin));
+    g.stroke();
+  }
+  g.globalAlpha = 0.07;
+  for (let m = lo; m <= hi && melodic.length; m++) {
+    if ((((m - o.song.root) % 12) + 12) % 12 !== 0) continue;
+    const u = pitchU(m);
+    g.beginPath();
+    g.moveTo(xAt(u, 0), yAt(0));
+    g.lineTo(xAt(u, 1), yAt(1));
+    g.stroke();
+  }
+  drums.forEach((_, i) => {
+    const u = drumU(i) - laneW / 2;
+    if (u < 0.001) return;
+    g.beginPath();
+    g.moveTo(xAt(u, 0), yAt(0));
+    g.lineTo(xAt(u, 1), yAt(1));
+    g.stroke();
+  });
+  // beats and bars, moving down the road; a chord written at the road's left edge where it changes
+  {
+    let prev = '';
+    for (let b = Math.ceil(pb - behind); b <= pb + ahead; b++) {
+      const z = zOf(b - pb);
+      if (z < zMin || z > 1) continue;
+      const bar = b % BEATS_PER_BAR === 0;
+      g.globalAlpha = (bar ? 0.16 : 0.05) * fade(z);
+      g.beginPath();
+      g.moveTo(xAt(0, z), yAt(z));
+      g.lineTo(xAt(1, z), yAt(z));
+      g.stroke();
+      if (z < 0) continue;
+      const c = chordName(harmonyAt(o.song, o.offset + b), o.song.root, o.song.scale);
+      if (c.name !== prev && melodic.length) {
+        g.globalAlpha = 0.55 * fade(z);
+        g.fillStyle = P.ink2;
+        g.font = `${Math.max(7, 12 * sc(z))}px Doto, monospace`;
+        g.textAlign = 'right';
+        g.fillText(c.name, xAt(0, z) - 6 * sc(z), yAt(z) + 4 * sc(z));
+      }
+      prev = c.name;
+    }
+    g.textAlign = 'left';
+  }
+
+  /** every place a note (start d beats from now, lasting len) is on the road: this pass, the last and the next */
+  const places = (beat: number, len: number, fn: (d: number) => void) => {
+    let d = ((((beat - pb) % total) + total) % total) - total;
+    for (; d < ahead; d += total) if (d + len >= -behind) fn(d);
+  };
+  const sparks: BackdropFrame['sparks'] = [];
+  const flashes: (() => void)[] = [];
+  /** a note on the line: a soft light where it strikes, a little bigger with Swell */
+  const flash = (color: string, u: number, half: number, k: number) => {
+    const x0 = xAt(u - half, 0), x1 = xAt(u + half, 0);
+    const grow = (1 + swell * 0.8) * k;
+    flashes.push(() => {
+      if (P.glow > 0) drawHalo(g, color, P.glow * 12 * grow, dpr, x0, strike - 2, x1 - x0, 4);
+      g.globalAlpha = 0.85 * k;
+      g.fillStyle = color;
+      roundRect(g, x0, strike - 1.5 * grow, x1 - x0, 3 * grow, 1.5 * grow);
+      g.fill();
+    });
+  };
+
+  for (const { track, notes, glide } of melodic) {
+    const level = levelOf(track.id);
+    if (level < 0.02) continue;
+    if (glide.length) {
+      // a glide: one thin line down the road, per sounding stretch
+      for (const shift of [-total, 0, total]) {
+        let run: [number, number][] = [];
+        let lit = false;
+        const flush = () => {
+          glowLine(g, run, track.color, track.color, { width: 1.1, glow: 0.4, alpha: 0.75 * level });
+          run = [];
+        };
+        for (const [b, m, v] of glide) {
+          const d = b + shift - pb;
+          if (d < -behind || d > ahead || v < 0.01) {
+            if (run.length) flush();
+            continue;
+          }
+          // on the line: it lights; below it, a glide is not drawn (it has played)
+          if (!lit && playBeat !== null && d <= 0 && d > -0.06) {
+            lit = true;
+            sparks.push({ key: `${track.id}:${Math.floor(b * 4)}`, x: xAt(pitchU(m), 0), y: strike, color: track.color });
+            flash(track.color, pitchU(m), colW * 0.6, level);
+          }
+          if (d < 0) continue;
+          const z = zOf(d);
+          run.push([xAt(pitchU(m), z), yAt(z)]);
+        }
+        flush();
+      }
+      continue;
+    }
+    for (const n of notes) {
+      const len = Math.max(n.duration, ahead * 0.012);
+      places(n.beat, len, (d) => {
+        const z0 = Math.max(zMin, zOf(d)), z1 = Math.min(1, zOf(d + len));
+        if (z1 <= z0) return;
+        const on = playBeat !== null && d <= 0 && d + Math.max(n.duration, 0.05) > 0;
+        const u = pitchU(n.midi), half = colW * 0.39;
+        g.globalAlpha = (on ? 0.9 : 0.3 + 0.4 * n.velocity) * level * fade((z0 + z1) / 2);
+        g.fillStyle = track.color;
+        quad(u, half, z0, z1);
+        g.fill();
+        if (on && level > 0.1) {
+          flash(track.color, u, half, level);
+          sparks.push({ key: `${track.id}:${n.beat}:${n.midi}`, x: xAt(u, 0), y: strike, color: track.color });
+        }
+      });
+    }
+  }
+  drums.forEach(({ track, notes }, i) => {
+    const level = levelOf(track.id);
+    if (level < 0.02) return;
+    const u = drumU(i), half = laneW * 0.33, len = ahead * 0.016;
+    for (const n of notes)
+      places(n.beat, len, (d) => {
+        const z0 = Math.max(zMin, zOf(d)), z1 = Math.min(1, zOf(d + len));
+        if (z1 <= z0) return;
+        // a hit lights the line for a moment after it is struck
+        const since = -d * secPerBeat;
+        const on = playBeat !== null && since >= 0 && since < 0.12;
+        g.globalAlpha = (on ? 0.9 : 0.3 + 0.45 * n.velocity) * level * fade((z0 + z1) / 2);
+        g.fillStyle = track.color;
+        quad(u, half, z0, z1);
+        g.fill();
+        if (on && level > 0.1) {
+          flash(track.color, u, half, level * (1 - since / 0.12));
+          sparks.push({ key: `${track.id}:${n.beat}`, x: xAt(u, 0), y: strike, color: track.color });
+        }
+      });
+  });
+
+  // the strike line, and what lands on it
+  g.globalAlpha = 0.45;
+  g.strokeStyle = P.accent;
+  g.lineWidth = 1.2;
+  g.beginPath();
+  g.moveTo(xAt(0, 0), strike);
+  g.lineTo(xAt(1, 0), strike);
+  g.stroke();
+  for (const f of flashes) f();
+  g.globalAlpha = 1;
+
+  // the map: the whole pass, small, with the stretch on the road marked
+  const mapX = padX, mapW = W - padX * 2;
+  const key = `${W}x${H}x${dpr}`;
+  let cached = mapCache.get(score);
+  if (!cached || cached.key !== key) {
+    const img = document.createElement('canvas');
+    img.width = Math.max(1, Math.round(mapW * dpr));
+    img.height = Math.max(1, Math.round(mapH * dpr));
+    const m = img.getContext('2d')!;
+    m.scale(dpr, dpr);
+    const drumH = drums.length ? Math.min(mapH * 0.3, drums.length * 2) : 0;
+    const melH = mapH - drumH - (drumH ? 1 : 0);
+    const bxm = (b: number) => (b / total) * mapW;
+    for (const { track, notes, glide } of melodic) {
+      m.fillStyle = track.color;
+      m.globalAlpha = 0.55;
+      const ym = (p: number) => ((hi - p) / Math.max(1, hi - lo)) * (melH - 1.5);
+      for (const n of notes) m.fillRect(bxm(n.beat), ym(n.midi), Math.max(0.8, bxm(n.duration)), 1.5);
+      for (let i = 0; i < glide.length; i += Math.max(1, Math.floor(glide.length / (mapW * 2)))) if (glide[i][2] >= 0.01) m.fillRect(bxm(glide[i][0]), ym(glide[i][1]), 1, 1.2);
+    }
+    drums.forEach(({ track, notes }, i) => {
+      m.fillStyle = track.color;
+      m.globalAlpha = 0.45;
+      const y = mapH - drumH + (i * drumH) / drums.length;
+      for (const n of notes) m.fillRect(bxm(n.beat), y, 0.8, Math.max(0.8, drumH / drums.length - 0.4));
+    });
+    cached = { key, img };
+    mapCache.set(score, cached);
+  }
+  g.globalAlpha = 0.07;
+  g.fillStyle = P.ink3;
+  roundRect(g, mapX - 3, mapY - 3, mapW + 6, mapH + 6, 3);
+  g.fill();
+  g.globalAlpha = 0.75;
+  g.drawImage(cached.img, mapX, mapY, mapW, mapH);
+  // the road's stretch, and the playhead
+  const wx = mapX + (pb / total) * mapW, ww = Math.min(mapW, (ahead / total) * mapW);
+  g.globalAlpha = 0.14;
+  g.fillStyle = P.accent;
+  g.fillRect(wx, mapY - 3, Math.min(ww, mapX + mapW - wx), mapH + 6);
+  if (wx + ww > mapX + mapW) g.fillRect(mapX, mapY - 3, wx + ww - mapX - mapW, mapH + 6);
+  g.globalAlpha = 0.8;
+  g.fillRect(wx - 0.5, mapY - 4, 1.2, mapH + 8);
+  // bar a / b, quiet, at the map's right
+  g.globalAlpha = 0.5;
+  g.fillStyle = P.ink3;
+  g.font = `${Math.max(9, Math.round(mapH * 0.55))}px Doto, monospace`;
+  g.textAlign = 'right';
+  const bars = Math.max(1, Math.ceil(total / BEATS_PER_BAR));
+  g.fillText(`bar ${Math.floor(pb / BEATS_PER_BAR) + 1} / ${bars}`, mapX + mapW, mapY - 8);
+  g.textAlign = 'left';
+  g.globalAlpha = 1;
+  return { area: { x0: xAt(0, 0), x1: xAt(1, 0), y0: horizon, y1: strike }, playX: null, sparks };
 }
 
 // plot layout for the Function view, shared by drawing and scrubbing
@@ -760,6 +1046,9 @@ export function Visualizer({ stage }: { stage?: VizStage } = {}) {
           g.stroke();
           g.globalAlpha = 1;
         }
+      } else if (mode === 'highway') {
+        placedRef.current = [];
+        live.current = drawHighway(g, W, H, dpr, P, { ...score, playBeat: pos === null ? null : pos % score.total, levelOf, secPerBeat, swell: stageRef.current?.swell ?? 0, song: project.song, offset }, score);
       } else if (mode === 'function' && fnFull && selected) {
         placedRef.current = [];
         const { padL, padR, padT, padB } = PLOT;

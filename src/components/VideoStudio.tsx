@@ -24,7 +24,8 @@ const FORMATS: Record<Format, { w: number; h: number; label: string; hint: strin
   square: { w: 1080, h: 1080, label: '1:1', hint: 'Instagram and X feeds' },
   wide: { w: 1920, h: 1080, label: '16:9', hint: 'YouTube, X, LinkedIn' },
 };
-type View = 'score' | 'function';
+/** Highway: the notes come down a road towards you — any length of song at one size */
+type View = 'score' | 'function' | 'highway';
 /** how the functions are written in the frame: SoundFunc formulas, or typeset math */
 type MathView = 'formulas' | 'latex';
 /** switching a channel is a click-free cut, not a fade (seconds) */
@@ -1092,7 +1093,7 @@ export function VideoStudio() {
               <span>
                 Show
                 <Info>
-                  Functions: each channel’s function, lighting up as it plays. Quake: the bass shakes the picture — the bottom hardest, the top not at all — and can
+                  Highway: the notes come down a road to a line near the bottom, a few seconds ahead, with a thin map of the whole song under it — for long songs, which the Score would squeeze. Functions: each channel’s function, lighting up as it plays. Quake: the bass shakes the picture — the bottom hardest, the top not at all — and can
                   build a step each loop{quakeOn && quakeRise ? ` (${quakeSteps})` : ''}. Swell: notes grow and quake while they sound; a gliding line thickens just behind the playhead. The backdrop, its strength and
                   the fuse follow the main view.
                 </Info>
@@ -1103,6 +1104,7 @@ export function VideoStudio() {
                 options={[
                   { value: 'score', label: 'Score' },
                   { value: 'function', label: 'Function' },
+                  { value: 'highway', label: 'Highway' },
                 ]}
               />
               <label className="row" style={{ gap: 6, fontSize: 'var(--fs-md)' }}>
