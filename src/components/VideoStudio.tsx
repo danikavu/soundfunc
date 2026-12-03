@@ -4,7 +4,6 @@ import { engine } from '../engine/audio';
 import { BEATS_PER_BAR, audibleTracks, groupRuns, isDrum, keyLabel, patternBeats, songBeats, stretchOf, type Track } from '../engine/project';
 import { compose, texVariants, toSource } from '../engine/symbolic';
 import { useStore } from '../state/store';
-import { sparkHead } from './fuse';
 import { toast } from './TopBar';
 import { Icon, Info, Seg, Slider, TextField, download, fileSafe, getRender } from './ui';
 import { Visualizer } from './Visualizer';
@@ -379,6 +378,8 @@ export function VideoStudio() {
   const [result, setResult] = useState<{ url: string; name: string; ext: string; bytes: number } | null>(null);
   const frameRef = useRef<HTMLCanvasElement>(null);
   const stageCanvas = useRef<HTMLCanvasElement | null>(null);
+  /** each channel's light in the functions (0 … 1), eased toward on or off so it glows rather than blinks */
+  const glow = useRef<{ at: number; by: Map<string, number> }>({ at: 0, by: new Map() });
   const recorder = useRef<MediaRecorder | null>(null);
   const timers = useRef<number[]>([]);
   const takeTimers = useRef<number[]>([]);
@@ -624,17 +625,43 @@ export function VideoStudio() {
         const indent = size * 1.6;
         let y = box.y;
         g.textBaseline = 'middle';
-        const head = (track: Track, lit: boolean, level: number) => {
-          g.globalAlpha = (lit ? 1 : 0.7) * level;
-          g.fillStyle = track.color;
-          g.font = `700 ${size}px ${T.mono}`;
-          g.fillText(track.name, box.x + indent, y + lh / 2);
-          if (lit) sparkHead(g, box.x + size * 0.6, y + lh / 2, now, track.id.length * 7, track.color, size / 22);
-          else {
+        // ease each channel's light: quick to come up, slow to fade, so runs of short notes hold one steady glow
+        const gl = glow.current;
+        const dt = Math.min(0.1, Math.max(0, now - gl.at));
+        gl.at = now;
+        const litOf = (track: Track, level: number) => {
+          const want = on.has(track.id) && level > 0.1 ? 1 : 0;
+          const cur = gl.by.get(track.id) ?? 0;
+          const v = cur + (want - cur) * (1 - Math.exp(-dt / (want > cur ? 0.12 : 0.7)));
+          gl.by.set(track.id, v);
+          // smoothstep, so the light eases in and out of its ends
+          return v * v * (3 - 2 * v);
+        };
+        const head = (track: Track, lit: number, level: number) => {
+          const cx = box.x + size * 0.6, cy = y + lh / 2;
+          // a soft halo behind the dot, breathing very slowly while lit
+          if (lit > 0.01) {
+            const r = size * (0.9 + 0.12 * Math.sin(now * 1.6 + track.id.length));
+            const halo = g.createRadialGradient(cx, cy, 0, cx, cy, r);
+            halo.addColorStop(0, track.color);
+            halo.addColorStop(1, 'rgba(0,0,0,0)');
+            g.globalAlpha = 0.28 * lit * level;
+            g.fillStyle = halo;
             g.beginPath();
-            g.arc(box.x + size * 0.6, y + lh / 2, size * 0.18, 0, Math.PI * 2);
+            g.arc(cx, cy, r, 0, Math.PI * 2);
             g.fill();
           }
+          g.globalAlpha = (0.7 + 0.3 * lit) * level;
+          g.fillStyle = track.color;
+          g.beginPath();
+          g.arc(cx, cy, size * (0.18 + 0.04 * lit), 0, Math.PI * 2);
+          g.fill();
+          g.font = `700 ${size}px ${T.mono}`;
+          g.save();
+          g.shadowColor = track.color;
+          g.shadowBlur = size * 0.6 * lit;
+          g.fillText(track.name, box.x + indent, y + lh / 2);
+          g.restore();
           y += lh;
         };
         let more = 0;
@@ -648,9 +675,9 @@ export function VideoStudio() {
               return;
             }
             const level = engine.levelOf(track.id);
-            const lit = on.has(track.id) && level > 0.1;
+            const lit = litOf(track, level);
             head(track, lit, level);
-            g.globalAlpha = (lit ? 1 : 0.55) * level;
+            g.globalAlpha = (0.55 + 0.45 * lit) * level;
             for (const l of lines) {
               g.drawImage(l.img, box.x + indent, y, l.w, l.h);
               y += l.h + lh * 0.2;
@@ -661,11 +688,11 @@ export function VideoStudio() {
           for (const { track, text } of fnLayout.blocks) {
             const level = engine.levelOf(track.id);
             if (level < 0.02) continue;
-            const lit = on.has(track.id) && level > 0.1;
+            const lit = litOf(track, level);
             head(track, lit, level);
             g.font = `400 ${size}px ${T.mono}`;
             g.fillStyle = T.ink;
-            g.globalAlpha = (lit ? 0.95 : 0.5) * level;
+            g.globalAlpha = (0.5 + 0.45 * lit) * level;
             for (const line of text) {
               g.fillText(line, box.x + indent, y + lh / 2);
               y += lh;
