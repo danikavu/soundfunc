@@ -940,7 +940,7 @@ function ChannelTab() {
       <div className="row export-curves seg-tight" style={{ gap: 8, marginTop: 6, alignItems: 'center' }}>
         <Seg<number>
           value={project.song.bendRange ?? 2}
-          onChange={(bendRange) => setSong({ bendRange })}
+          onChange={(bendRange) => setSong({ bendRange, bendRangePicked: true })}
           options={BEND_RANGES.map((r) => ({ value: r, label: `±${r}` }))}
         />
       </div>

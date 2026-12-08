@@ -1487,6 +1487,12 @@ describe('curves on pitch & MPE', () => {
     const [, tr] = readMidi(exportMidi(base, { raw: 0, kept: 0 }, 'standard'));
     expect(tr.filter((e) => (e.status & 0xf0) === 0xb0 && e.data[0] === 6).map((e) => e.data[1])).toContain(2);
   });
+  it('a project saved with the old ±24 default exports at ±2; a range picked by hand stays', () => {
+    const p = defaultProject();
+    expect(normalizeProject({ ...p, song: { ...p.song, bendRange: 24 } }).song.bendRange).toBe(2);
+    expect(normalizeProject({ ...p, song: { ...p.song, bendRange: 24, bendRangePicked: true } }).song.bendRange).toBe(24);
+    expect(normalizeProject({ ...p, song: { ...p.song, bendRange: 12 } }).song.bendRange).toBe(12);
+  });
   it('the export menu’s mode wins over the saved setting', () => {
     const p = project('bloomchords', 'standard');
     const [, mpe] = readMidi(exportMidi(p, { raw: 0, kept: 0 }, 'mpe'));
