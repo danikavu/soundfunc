@@ -1487,6 +1487,29 @@ describe('curves on pitch & MPE', () => {
     const [, tr] = readMidi(exportMidi(base, { raw: 0, kept: 0 }, 'standard'));
     expect(tr.filter((e) => (e.status & 0xf0) === 0xb0 && e.data[0] === 6).map((e) => e.data[1])).toContain(2);
   });
+  it('MPE: a glide is one note bending its whole way, decoded at ±48 it gives back the pitch you hear', () => {
+    const base = project('riser', 'mpe');
+    const p = { ...base, song: { ...base.song, lengthMode: 'free' as const } };
+    const glide = collectNotes(p)[0].glide;
+    const span = Math.max(...glide.map((g) => g.midi)) - Math.min(...glide.map((g) => g.midi));
+    expect(span).toBeGreaterThan(12); // over an octave…
+    const [, tr] = readMidi(exportMidi(p, { raw: 0, kept: 0 }, 'mpe'));
+    const ons = tr.filter((e) => (e.status & 0xf0) === 0x90 && e.data[1] > 0);
+    expect(ons.length).toBeLessThan(4); // …in one note (or so), not a retrigger every two semitones
+    let checked = 0;
+    for (const e of tr) {
+      if ((e.status & 0xf0) !== 0xe0) continue;
+      const on = ons.filter((o) => o.tick <= e.tick && (o.status & 0x0f) === (e.status & 0x0f)).at(-1);
+      if (!on) continue;
+      const semis = ((((e.data[1] << 7) | e.data[0]) - 8192) / 8192) * 48;
+      const beat = e.tick / 480;
+      const at = glide.reduce((a, g) => (Math.abs(g.beat - beat) < Math.abs(a.beat - beat) ? g : a));
+      if (Math.abs(at.beat - beat) > 1e-6 || at.velocity < 0.01) continue;
+      expect(Math.abs(on.data[0] + semis - at.midi), `beat ${beat}`).toBeLessThan(0.05);
+      checked++;
+    }
+    expect(checked).toBeGreaterThan(5);
+  });
   it('a project saved with the old ±24 default exports at ±2; a range picked by hand stays', () => {
     const p = defaultProject();
     expect(normalizeProject({ ...p, song: { ...p.song, bendRange: 24 } }).song.bendRange).toBe(2);

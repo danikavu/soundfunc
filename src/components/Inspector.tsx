@@ -933,8 +933,9 @@ function ChannelTab() {
           pitch-bend range. The file asks for this range, but most DAWs (Ableton among them) ignore the request and play at the instrument’s own
           range, usually ±2. If the two differ, bends come out bigger or smaller than you hear here (a twelfth of the size when SoundFunc writes ±24
           and the instrument is at ±2). ±2 plays right anywhere: glides that slide further than the range start a new note on the way, so even
-          sweeps over octaves keep their pitch. Pick a wider range only if your instrument is set to it too (in Ableton: the instrument’s Pitch
-          Bend Range / PB setting) — fewer new notes, one smooth bend.
+          sweeps over octaves keep their pitch — but the bend lane only ever moves ±2, the rest is in the notes. Pick a wider range only if your
+          instrument is set to it too (in Ableton: the instrument’s Pitch Bend Range / PB setting) — fewer new notes, one smooth bend. To see a
+          glide’s whole curve as one bend, export MIDI + MPE instead: each note carries its own pitch curve, up to ±48.
         </Info>
       </div>
       <div className="row export-curves seg-tight" style={{ gap: 8, marginTop: 6, alignItems: 'center' }}>
