@@ -930,18 +930,15 @@ function ChannelTab() {
         <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>Pitch-bend range</span>
         <Info>
           A MIDI file only says how far a bend goes from −8192 to +8191; the instrument that plays it decides how many semitones that is — its
-          pitch-bend range. The file asks for this range, but most DAWs (Ableton among them) ignore the request and play at the instrument’s own
-          range, usually ±2. If the two differ, bends come out bigger or smaller than you hear here (a twelfth of the size when SoundFunc writes ±24
-          and the instrument is at ±2). ±2 plays right anywhere: glides that slide further than the range start a new note on the way, so even
-          sweeps over octaves keep their pitch — but the bend lane only ever moves ±2, the rest is in the notes. Pick a wider range only if your
-          instrument is set to it too (in Ableton: the instrument’s Pitch Bend Range / PB setting) — fewer new notes, one smooth bend. To see a
-          glide’s whole curve as one bend, export MIDI + MPE instead: each note carries its own pitch curve, up to ±48.
+          pitch-bend range. If the two differ, bends come out bigger or smaller than you hear here (half the size when SoundFunc writes ±24 and the
+          instrument is set to ±12). Set this to your instrument’s range — or set the instrument to this one (in Ableton: the instrument’s Pitch Bend
+          Range / PB setting). Glides that slide further than the range start a new note on the way.
         </Info>
       </div>
       <div className="row export-curves seg-tight" style={{ gap: 8, marginTop: 6, alignItems: 'center' }}>
         <Seg<number>
-          value={project.song.bendRange ?? 2}
-          onChange={(bendRange) => setSong({ bendRange, bendRangePicked: true })}
+          value={project.song.bendRange ?? 24}
+          onChange={(bendRange) => setSong({ bendRange })}
           options={BEND_RANGES.map((r) => ({ value: r, label: `±${r}` }))}
         />
       </div>

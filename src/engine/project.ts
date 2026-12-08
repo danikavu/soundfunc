@@ -164,8 +164,6 @@ export interface Song {
    * the receiving instrument decides what that spans — so this must match its setting
    */
   bendRange: number;
-  /** set once the bend range is picked by hand — an unpicked ±24 is the old default, and moves to ±2 */
-  bendRangePicked?: boolean;
   /** the same for MPE exports (MPE's default is 48) */
   mpeBendRange: number;
 }
@@ -187,7 +185,7 @@ export interface Slider {
 export const sliderNames = (track: Track) => (track.sliders ?? []).map((s) => s.name);
 export const sliderValues = (track: Track): Record<string, number> => Object.fromEntries((track.sliders ?? []).map((s) => [s.name, s.value]));
 
-export const SONG_DEFAULTS: Song = { bpm: 90, root: 0, scale: 'major', reverb: 0.3, exportLoops: 4, harmony: '0', pitchRange: DEFAULT_PITCH_RANGE, lengthMode: 'fixed', lengthBeats: 16, repeat: 'evolve', exportCurves: 'simple', exportMidi: 'standard', bendRange: 2, mpeBendRange: 48 };
+export const SONG_DEFAULTS: Song = { bpm: 90, root: 0, scale: 'major', reverb: 0.3, exportLoops: 4, harmony: '0', pitchRange: DEFAULT_PITCH_RANGE, lengthMode: 'fixed', lengthBeats: 16, repeat: 'evolve', exportCurves: 'simple', exportMidi: 'standard', bendRange: 24, mpeBendRange: 48 };
 export const BEATS_PER_BAR = 4;
 
 const harmonyCache = new Map<string, Compiled | null>();
@@ -269,9 +267,6 @@ export function tidyGroups(p: Project): Project {
 export function normalizeProject(p: Project): Project {
   const { sliders: legacySliders, ...songIn } = (p.song ?? {}) as Partial<Song> & { sliders?: Slider[] };
   const song: Song = { ...SONG_DEFAULTS, ...songIn };
-  // ±24 was the default once, saved with every project; DAWs like Ableton ignore the range a file asks for and play ±2,
-  // so an old default (never picked by hand) follows the new one
-  if (song.bendRange === 24 && !song.bendRangePicked) song.bendRange = SONG_DEFAULTS.bendRange;
   // projects from before the song's length ruled every track: fixed when all tracks
   // already share one of the fixed lengths, otherwise free — so nothing gets cut
   const lengths = p.tracks.map((t) => (t.steps ?? 16) * (t.stepBeats ?? 0.25));

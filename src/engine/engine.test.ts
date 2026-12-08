@@ -7,7 +7,7 @@ import { compile, compileAst, parse, tryCompile } from './expr';
 import { compose, toSource, toTex, trackCode } from './symbolic';
 import { compileGraph, euclid, evalCurve, inputLockedNodes, lockedInputs, NODE_DEFS, parseCurve, upstreamOf } from './graph';
 import { docFor } from './nodeDocs';
-import { exportMidi, collectNotes, simplifyCurve, CURVE_TOLERANCE, splitBends } from './midi';
+import { exportMidi, collectNotes, simplifyCurve, CURVE_TOLERANCE } from './midi';
 import { groupRuns, patternBeats, songWindows, stretchOf } from './project';
 import { degreeToMidi, SCALES, valueToMidi } from './music';
 import { CHANNEL_PALETTE, KITS, PRESETS, defaultProject, pickColor, trackFromPreset, trackFromTemplate, voicedInversion, voicedPitch, wire, type Preset } from './presets';
@@ -1326,8 +1326,7 @@ describe('exporting curves: simplified', () => {
   it('the MIDI file shrinks; "every sample" keeps all of it', () => {
     const p = defaultProject();
     const riser = trackFromPreset(ALL_PRESETS.find((x) => x.id === 'riser')!, 0);
-    // a wide range, so the climb is one long bend for the simplifying to work on
-    const project = { ...p, song: { ...p.song, bendRange: 24 }, tracks: [riser] };
+    const project = { ...p, tracks: [riser] };
     const simple = { raw: 0, kept: 0 }, full = { raw: 0, kept: 0 };
     const a = exportMidi(project, simple);
     const b = exportMidi({ ...project, song: { ...project.song, exportCurves: 'full' } }, full);
@@ -1458,63 +1457,6 @@ describe('curves on pitch & MPE', () => {
       }
       expect(checked, `±${range}`).toBeGreaterThan(5);
     }
-  });
-  it('a note bent further than the range goes on in new notes, its pitch right throughout (any DAW at ±2)', () => {
-    const base = project('slide808', 'standard');
-    const notes = collectNotes(base)[0].notes;
-    const far = notes.find((n) => n.expr && n.expr.bend.some((b, i) => Math.abs(b) > 6 && n.expr!.at[i] < n.duration))!;
-    expect(far).toBeTruthy();
-    for (const range of [2, 12]) {
-      const parts = splitBends([far], range);
-      if (range === 2) expect(parts.length).toBeGreaterThan(3);
-      // every piece's bend fits the range, and note + bend is the pitch the original plays at that moment
-      for (const p of parts) {
-        for (let i = 0; i < p.expr!.at.length; i++) {
-          const t = p.beat - far.beat + p.expr!.at[i];
-          if (t >= far.duration) continue; // the release, after the note is let go
-          expect(Math.abs(p.expr!.bend[i])).toBeLessThanOrEqual(range);
-          const j = far.expr!.at.findIndex((a) => Math.abs(a - t) < 1e-9);
-          expect(p.midi + p.expr!.bend[i]).toBeCloseTo(far.midi + far.expr!.bend[j], 9);
-        }
-      }
-      // the pieces run back to back over the note's length
-      expect(parts[0].beat).toBeCloseTo(far.beat, 9);
-      for (let i = 1; i < parts.length; i++) expect(parts[i].beat).toBeCloseTo(parts[i - 1].beat + parts[i - 1].duration, 9);
-      const last = parts.at(-1)!;
-      expect(last.beat + last.duration).toBeCloseTo(far.beat + far.duration, 9);
-    }
-    // and the written file never bends past ±2
-    const [, tr] = readMidi(exportMidi(base, { raw: 0, kept: 0 }, 'standard'));
-    expect(tr.filter((e) => (e.status & 0xf0) === 0xb0 && e.data[0] === 6).map((e) => e.data[1])).toContain(2);
-  });
-  it('MPE: a glide is one note bending its whole way, decoded at ±48 it gives back the pitch you hear', () => {
-    const base = project('riser', 'mpe');
-    const p = { ...base, song: { ...base.song, lengthMode: 'free' as const } };
-    const glide = collectNotes(p)[0].glide;
-    const span = Math.max(...glide.map((g) => g.midi)) - Math.min(...glide.map((g) => g.midi));
-    expect(span).toBeGreaterThan(12); // over an octave…
-    const [, tr] = readMidi(exportMidi(p, { raw: 0, kept: 0 }, 'mpe'));
-    const ons = tr.filter((e) => (e.status & 0xf0) === 0x90 && e.data[1] > 0);
-    expect(ons.length).toBeLessThan(4); // …in one note (or so), not a retrigger every two semitones
-    let checked = 0;
-    for (const e of tr) {
-      if ((e.status & 0xf0) !== 0xe0) continue;
-      const on = ons.filter((o) => o.tick <= e.tick && (o.status & 0x0f) === (e.status & 0x0f)).at(-1);
-      if (!on) continue;
-      const semis = ((((e.data[1] << 7) | e.data[0]) - 8192) / 8192) * 48;
-      const beat = e.tick / 480;
-      const at = glide.reduce((a, g) => (Math.abs(g.beat - beat) < Math.abs(a.beat - beat) ? g : a));
-      if (Math.abs(at.beat - beat) > 1e-6 || at.velocity < 0.01) continue;
-      expect(Math.abs(on.data[0] + semis - at.midi), `beat ${beat}`).toBeLessThan(0.05);
-      checked++;
-    }
-    expect(checked).toBeGreaterThan(5);
-  });
-  it('a project saved with the old ±24 default exports at ±2; a range picked by hand stays', () => {
-    const p = defaultProject();
-    expect(normalizeProject({ ...p, song: { ...p.song, bendRange: 24 } }).song.bendRange).toBe(2);
-    expect(normalizeProject({ ...p, song: { ...p.song, bendRange: 24, bendRangePicked: true } }).song.bendRange).toBe(24);
-    expect(normalizeProject({ ...p, song: { ...p.song, bendRange: 12 } }).song.bendRange).toBe(12);
   });
   it('the export menu’s mode wins over the saved setting', () => {
     const p = project('bloomchords', 'standard');
