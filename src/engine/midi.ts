@@ -1,4 +1,4 @@
-import { audibleTracks, isDrum, keyLabel, patternBeats, renderTrack, songBeats, songWindows, type Note, type Project, type Song, type Track, type Waveform } from './project';
+import { audibleTracks, isDrum, keyLabel, patternBeats, renderTrack, songBeats, songWindows, type Note, type NoteExpr, type Project, type Song, type Track, type Waveform } from './project';
 
 const PPQ = 480;
 /** the pitch-bend ranges we offer: the instrument receiving the file must be set to the same */
@@ -336,6 +336,50 @@ function gliding(points: GlidePoint[], total: number, reach: number): ExprNote[]
   return out;
 }
 
+/**
+ * Notes whose bend goes further than the range, as several notes: a new one starts (on the nearest
+ * semitone) each time the bend would leave the range, carrying on with what is left of it — so the
+ * pitch stays right at any range, the way a glide retriggers. A chord's notes (one shared
+ * expression) split together, and still share each piece's expression.
+ */
+export function splitBends(notes: Note[], range: number): Note[] {
+  const pieces = new Map<NoteExpr, { from: number; to: number | null; shift: number; expr: NoteExpr }[]>();
+  const cut = (e: NoteExpr, dur: number) => {
+    const out: { from: number; to: number | null; shift: number; expr: NoteExpr }[] = [];
+    let start = 0;
+    let shift = Math.abs(e.bend[0] ?? 0) > range ? Math.round(e.bend[0]) : 0;
+    const close = (end: number) => {
+      const sl = (a: number[]) => a.slice(start, end);
+      const from = e.at[start];
+      out.push({ from, to: end < e.at.length ? e.at[end] : null, shift, expr: { at: sl(e.at).map((a) => a - from), bend: sl(e.bend).map((b) => b - shift), pressure: sl(e.pressure), slide: sl(e.slide) } });
+    };
+    // only while the note is held: what's left (its release) stays with the last piece
+    for (let i = 1; i < e.at.length && e.at[i] < dur; i++) {
+      if (Math.abs(e.bend[i] - shift) <= range) continue;
+      close(i);
+      start = i;
+      shift = Math.round(e.bend[i]);
+    }
+    close(e.at.length);
+    return out;
+  };
+  const out: Note[] = [];
+  for (const n of notes) {
+    const e = n.expr;
+    if (!e || !e.bend.some((b) => Math.abs(b) > range)) {
+      out.push(n);
+      continue;
+    }
+    if (!pieces.has(e)) pieces.set(e, cut(e, n.duration));
+    for (const p of pieces.get(e)!) {
+      const midi = n.midi + p.shift;
+      if (midi < 0 || midi > 127) continue;
+      out.push({ ...n, beat: n.beat + p.from, duration: Math.max(0.01, (p.to ?? n.duration) - p.from), midi, expr: p.expr });
+    }
+  }
+  return out;
+}
+
 /** without MPE: each note's bend / pressure / slide on the channel, the bend centred again as it ends */
 function channelExpression(notes: Note[], ch: number, simplify: boolean, stats: CurveStats, range: number): Ev[] {
   const evs: Ev[] = [];
@@ -445,10 +489,13 @@ export function writeMidi(name: string, song: Song, all: ExportTrack[], total: n
       return chunk(evs);
     }
     if (!drum) evs.push({ tick: 0, order: 0, bytes: [0xc0 | ch, GM_PROGRAM[track.waveform] ?? 0] });
-    if (glide.length) evs.push(...glideEvents(glide, ch, total, simplify, stats, rangeOf(song.bendRange, 24)));
-    // without MPE, per-note expression goes out on the channel (exact for one note at a time)
-    if (!drum && notes.some((n) => n.expr)) evs.push(...channelExpression(notes, ch, simplify, stats, rangeOf(song.bendRange, 24)));
-    for (const n of notes) {
+    const range = rangeOf(song.bendRange, 2);
+    if (glide.length) evs.push(...glideEvents(glide, ch, total, simplify, stats, range));
+    // without MPE, per-note expression goes out on the channel (exact for one note at a time); a bend
+    // further than the range goes on in a new note
+    const played = drum ? notes : splitBends(notes, range);
+    if (!drum && played.some((n) => n.expr)) evs.push(...channelExpression(played, ch, simplify, stats, range));
+    for (const n of played) {
       const on = tick(n.beat);
       const off = Math.max(on + 1, tick(n.beat + n.duration));
       const vel = Math.max(1, Math.min(127, Math.round(n.velocity * 127)));

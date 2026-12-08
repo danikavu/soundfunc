@@ -7,7 +7,7 @@ import { compile, compileAst, parse, tryCompile } from './expr';
 import { compose, toSource, toTex, trackCode } from './symbolic';
 import { compileGraph, euclid, evalCurve, inputLockedNodes, lockedInputs, NODE_DEFS, parseCurve, upstreamOf } from './graph';
 import { docFor } from './nodeDocs';
-import { exportMidi, collectNotes, simplifyCurve, CURVE_TOLERANCE } from './midi';
+import { exportMidi, collectNotes, simplifyCurve, CURVE_TOLERANCE, splitBends } from './midi';
 import { groupRuns, patternBeats, songWindows, stretchOf } from './project';
 import { degreeToMidi, SCALES, valueToMidi } from './music';
 import { CHANNEL_PALETTE, KITS, PRESETS, defaultProject, pickColor, trackFromPreset, trackFromTemplate, voicedInversion, voicedPitch, wire, type Preset } from './presets';
@@ -1326,7 +1326,8 @@ describe('exporting curves: simplified', () => {
   it('the MIDI file shrinks; "every sample" keeps all of it', () => {
     const p = defaultProject();
     const riser = trackFromPreset(ALL_PRESETS.find((x) => x.id === 'riser')!, 0);
-    const project = { ...p, tracks: [riser] };
+    // a wide range, so the climb is one long bend for the simplifying to work on
+    const project = { ...p, song: { ...p.song, bendRange: 24 }, tracks: [riser] };
     const simple = { raw: 0, kept: 0 }, full = { raw: 0, kept: 0 };
     const a = exportMidi(project, simple);
     const b = exportMidi({ ...project, song: { ...project.song, exportCurves: 'full' } }, full);
@@ -1457,6 +1458,34 @@ describe('curves on pitch & MPE', () => {
       }
       expect(checked, `±${range}`).toBeGreaterThan(5);
     }
+  });
+  it('a note bent further than the range goes on in new notes, its pitch right throughout (any DAW at ±2)', () => {
+    const base = project('slide808', 'standard');
+    const notes = collectNotes(base)[0].notes;
+    const far = notes.find((n) => n.expr && n.expr.bend.some((b, i) => Math.abs(b) > 6 && n.expr!.at[i] < n.duration))!;
+    expect(far).toBeTruthy();
+    for (const range of [2, 12]) {
+      const parts = splitBends([far], range);
+      if (range === 2) expect(parts.length).toBeGreaterThan(3);
+      // every piece's bend fits the range, and note + bend is the pitch the original plays at that moment
+      for (const p of parts) {
+        for (let i = 0; i < p.expr!.at.length; i++) {
+          const t = p.beat - far.beat + p.expr!.at[i];
+          if (t >= far.duration) continue; // the release, after the note is let go
+          expect(Math.abs(p.expr!.bend[i])).toBeLessThanOrEqual(range);
+          const j = far.expr!.at.findIndex((a) => Math.abs(a - t) < 1e-9);
+          expect(p.midi + p.expr!.bend[i]).toBeCloseTo(far.midi + far.expr!.bend[j], 9);
+        }
+      }
+      // the pieces run back to back over the note's length
+      expect(parts[0].beat).toBeCloseTo(far.beat, 9);
+      for (let i = 1; i < parts.length; i++) expect(parts[i].beat).toBeCloseTo(parts[i - 1].beat + parts[i - 1].duration, 9);
+      const last = parts.at(-1)!;
+      expect(last.beat + last.duration).toBeCloseTo(far.beat + far.duration, 9);
+    }
+    // and the written file never bends past ±2
+    const [, tr] = readMidi(exportMidi(base, { raw: 0, kept: 0 }, 'standard'));
+    expect(tr.filter((e) => (e.status & 0xf0) === 0xb0 && e.data[0] === 6).map((e) => e.data[1])).toContain(2);
   });
   it('the export menu’s mode wins over the saved setting', () => {
     const p = project('bloomchords', 'standard');
