@@ -29,6 +29,8 @@ type View = 'score' | 'function' | 'highway';
 type MathView = 'formulas' | 'latex';
 /** switching a channel is a click-free cut, not a fade (seconds) */
 const CUT = 0.006;
+/** functions one at a time: each eases in as its loop starts and out as it ends (beats) */
+const SPOT_FADE = 0.5;
 /** the stage's pixel ratio: the visualizer is drawn as on a 2× screen, whatever this one is */
 const RATIO = 2;
 const FPS = 30;
@@ -296,6 +298,35 @@ function setMath(blocks: { track: Track; tex: string[][] }[], box: Box, font: nu
 /** a channel's formulas as SoundFunc writes them */
 const channelLines = (track: Track, pitchOnly: boolean): { port: string; text: string }[] => channelOutputs(track, pitchOnly).map((o) => ({ port: o.port, text: toSource(o.ast) }));
 
+/** channels' formulas laid out to fit the functions box: as many lines each as there is room for */
+function fitFunctions(tracks: Track[], L: { fns: Box | null; font: number }, pitchOnly: boolean) {
+  if (!L.fns) return null;
+  const g = document.createElement('canvas').getContext('2d')!;
+  const { mono } = themeColours();
+  const box = L.fns;
+  const channels = tracks.map((t) => ({ track: t, lines: channelLines(t, pitchOnly) })).filter((x) => x.lines.length);
+  for (let size = L.font; size >= 13; size -= 1) {
+    g.font = `400 ${size}px ${mono}`;
+    const lh = Math.round(size * 1.35);
+    const room = Math.floor(box.h / lh);
+    // as many channels as fit (each needs its name and a line), then a share of the room for each one's formulas
+    const count = Math.max(1, Math.min(channels.length, Math.floor((room + 0.35) / 2.35)));
+    const shown = channels.slice(0, count);
+    const extra = channels.length > count ? 1 : 0;
+    const perChannel = Math.max(1, Math.floor((room - extra - count * 1.35 + 0.35) / count));
+    const blocks = shown.map(({ track, lines }) => {
+      const text: string[] = [];
+      for (const l of lines) for (const w of wrapText(g, `${l.port} = ${l.text}`, box.w - size * 1.6)) text.push(w);
+      const kept = text.slice(0, perChannel);
+      if (text.length > perChannel && kept.length) kept[kept.length - 1] = `${kept[kept.length - 1].slice(0, -1)}…`;
+      return { track, text: kept };
+    });
+    const used = (blocks.reduce((n, b) => n + 1 + b.text.length, 0) + extra) * lh + (blocks.length - 1) * lh * 0.35;
+    if ((used <= box.h && count === channels.length) || size === 13 || (used <= box.h && size <= L.font * 0.75)) return { size, lh, blocks, more: channels.length - shown.length };
+  }
+  return null;
+}
+
 /** break text into lines no wider than `max`, at spaces where it can, anywhere where it must */
 function wrapText(g: CanvasRenderingContext2D, text: string, max: number): string[] {
   const out: string[] = [];
@@ -526,37 +557,15 @@ export function VideoStudio() {
   // the title is the project's name until it is changed here; renaming or opening a project sets it again
   const projectId = useStore((st) => st.currentProjectId);
   useEffect(() => setTitle(project.name), [project.name, projectId]);
-  // a change to the frame is seen at once: a finished clip gives way to the live frame (it is kept)
-  useEffect(() => setPhase((ph) => (ph === 'done' ? 'idle' : ph)), [title, format, view, showFns, mathView, pitchOnly]);
 
   // each channel's formulas, laid out to fit the functions box: as many lines each as there is room for
-  const fnLayout = useMemo(() => {
-    if (!L.fns) return null;
-    const g = document.createElement('canvas').getContext('2d')!;
-    const { mono } = themeColours();
-    const box = L.fns;
-    const channels = tracks.map((t) => ({ track: t, lines: channelLines(t, pitchOnly) })).filter((x) => x.lines.length);
-    for (let size = L.font; size >= 13; size -= 1) {
-      g.font = `400 ${size}px ${mono}`;
-      const lh = Math.round(size * 1.35);
-      const room = Math.floor(box.h / lh);
-      // as many channels as fit (each needs its name and a line), then a share of the room for each one's formulas
-      const count = Math.max(1, Math.min(channels.length, Math.floor((room + 0.35) / 2.35)));
-      const shown = channels.slice(0, count);
-      const extra = channels.length > count ? 1 : 0;
-      const perChannel = Math.max(1, Math.floor((room - extra - count * 1.35 + 0.35) / count));
-      const blocks = shown.map(({ track, lines }) => {
-        const text: string[] = [];
-        for (const l of lines) for (const w of wrapText(g, `${l.port} = ${l.text}`, box.w - size * 1.6)) text.push(w);
-        const kept = text.slice(0, perChannel);
-        if (text.length > perChannel && kept.length) kept[kept.length - 1] = `${kept[kept.length - 1].slice(0, -1)}…`;
-        return { track, text: kept };
-      });
-      const used = (blocks.reduce((n, b) => n + 1 + b.text.length, 0) + extra) * lh + (blocks.length - 1) * lh * 0.35;
-      if ((used <= box.h && count === channels.length) || size === 13 || (used <= box.h && size <= L.font * 0.75)) return { size, lh, blocks, more: channels.length - shown.length };
-    }
-    return null;
-  }, [L, tracks, pitchOnly]);
+  const fnLayout = useMemo(() => fitFunctions(tracks, L, pitchOnly), [L, tracks, pitchOnly]);
+  /** one at a time: each step of the build-up laid out alone, with the whole box to itself */
+  const [fnSpot, setFnSpot] = useState(false);
+  const spotOn = fnSpot && !!L.fns && build !== 'off' && order.length > 0;
+  const spotLayouts = useMemo(() => new Map(units.map((u) => [u.id, fitFunctions(u.tracks, L, pitchOnly)])), [units, L, pitchOnly]);
+  // a change to the frame is seen at once: a finished clip gives way to the live frame (it is kept)
+  useEffect(() => setPhase((ph) => (ph === 'done' ? 'idle' : ph)), [title, format, view, showFns, mathView, pitchOnly, fnSpot]);
 
   // which channels sound right now, from the first pass of each (as the Score shows it)
   const renders = useMemo(() => tracks.map((t) => ({ track: t, r: getRender(t, project.song), len: patternBeats(t) })), [tracks, project.song]);
@@ -616,11 +625,32 @@ export function VideoStudio() {
       }
       // the functions: each channel's name in its colour (a spark while it sounds), its formulas under it,
       // faded as far as the channel is
-      if (L.fns && fnLayout && !empty) {
+      // one at a time: the channel (or group) the build-up brought in on this loop — round again after
+      // the last — easing in as its loop starts and out as it ends
+      let spot: Unit | null = null;
+      let fade = 1;
+      if (spotOn) {
+        const pos = engine.position();
+        const from = recorder.current?.state === 'recording' ? takeFrom.current : 0;
+        const into = pos === null ? 0 : Math.max(0, pos - from);
+        const k = Math.floor(into / loopBeats + 1e-6);
+        spot = order[k % order.length];
+        if (pos !== null && order.length > 1) {
+          const ease = (x: number) => {
+            const v = Math.min(1, Math.max(0, x));
+            return v * v * (3 - 2 * v);
+          };
+          const t = into - k * loopBeats;
+          fade = ease(t / SPOT_FADE) * ease((loopBeats - t) / SPOT_FADE);
+        }
+      }
+      const layout = spot ? spotLayouts.get(spot.id) ?? null : fnLayout;
+      if (L.fns && layout && !empty) {
         const on = sounding(engine.position());
         const box = L.fns;
-        const math = mathView === 'latex' ? setMath(texBlocks, L.fns, L.font, T.ink) : null;
-        const size = math ? math.size : fnLayout.size;
+        const ids = spot ? new Set(spot.tracks.map((t) => t.id)) : null;
+        const math = mathView === 'latex' ? setMath(ids ? texBlocks.filter((b) => ids.has(b.track.id)) : texBlocks, L.fns, L.font, T.ink) : null;
+        const size = math ? math.size : layout.size;
         const lh = Math.round(size * 1.35);
         const indent = size * 1.6;
         let y = box.y;
@@ -676,8 +706,8 @@ export function VideoStudio() {
             }
             const level = engine.levelOf(track.id);
             const lit = litOf(track, level);
-            head(track, lit, level);
-            g.globalAlpha = (0.55 + 0.45 * lit) * level;
+            head(track, lit, level * fade);
+            g.globalAlpha = (0.55 + 0.45 * lit) * level * fade;
             for (const l of lines) {
               g.drawImage(l.img, box.x + indent, y, l.w, l.h);
               y += l.h + lh * 0.2;
@@ -685,24 +715,24 @@ export function VideoStudio() {
             y += lh * 0.35;
           });
         } else {
-          for (const { track, text } of fnLayout.blocks) {
+          for (const { track, text } of layout.blocks) {
             const level = engine.levelOf(track.id);
             if (level < 0.02) continue;
             const lit = litOf(track, level);
-            head(track, lit, level);
+            head(track, lit, level * fade);
             g.font = `400 ${size}px ${T.mono}`;
             g.fillStyle = T.ink;
-            g.globalAlpha = (0.5 + 0.45 * lit) * level;
+            g.globalAlpha = (0.5 + 0.45 * lit) * level * fade;
             for (const line of text) {
               g.fillText(line, box.x + indent, y + lh / 2);
               y += lh;
             }
             y += lh * 0.35;
           }
-          more = fnLayout.more;
+          more = layout.more;
         }
         if (more > 0) {
-          g.globalAlpha = 0.6;
+          g.globalAlpha = 0.6 * fade;
           g.fillStyle = T.ink3;
           g.font = `400 ${size}px ${T.mono}`;
           g.fillText(`+ ${more} more channel${more > 1 ? 's' : ''}`, box.x + indent, Math.min(y, box.y + box.h - lh) + lh / 2);
@@ -721,7 +751,7 @@ export function VideoStudio() {
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
-  }, [open, hidden, shake, quakeRise, loops, loopBeats, F, L, fnLayout, title, project, renders, mathView, texBlocks]);
+  }, [open, hidden, shake, quakeRise, loops, loopBeats, F, L, fnLayout, title, project, renders, mathView, texBlocks, spotOn, spotLayouts, order]);
 
   const clearTimers = () => {
     for (const list of [timers, takeTimers]) {
@@ -1238,6 +1268,11 @@ export function VideoStudio() {
               {building && groups.some((r) => r.group) && (
                 <label className="row" style={{ gap: 6, fontSize: 'var(--fs-md)' }} title="A group comes in all at once, as one step">
                   <input type="checkbox" checked={byGroup} disabled={busy} onChange={(e) => setByGroup(e.target.checked)} /> a group at a time
+                </label>
+              )}
+              {building && showFns && (
+                <label className="row" style={{ gap: 6, fontSize: 'var(--fs-md)' }} title="The functions show only the channel (or group) that came in on this loop, with the box to itself — then the next one, each easing in and out">
+                  <input type="checkbox" checked={fnSpot} onChange={(e) => setFnSpot(e.target.checked)} /> functions one at a time
                 </label>
               )}
             </div>
