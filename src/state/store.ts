@@ -139,6 +139,8 @@ interface State {
   setLocked: (trackId: string, nodeIds: string[] | 'all', locked: boolean) => void;
   /** lock one Note Out input: every node wired into it, however deep, is left alone by Mutate */
   setInputLocked: (trackId: string, input: string, locked: boolean) => void;
+  /** lock (or free) these Note Out inputs on every channel at once — one undo step */
+  setInputLockedAll: (inputs: string[], locked: boolean) => void;
   loadProject: (p: Project, savedId?: string | null) => void;
   resetProject: () => void;
   toggleTheme: () => void;
@@ -523,6 +525,21 @@ export const useStore = create<State>()(
               },
             })),
           ),
+        setInputLockedAll: (inputs, locked) =>
+          commit((p) => ({
+            ...p,
+            tracks: p.tracks.map((t) => ({
+              ...t,
+              graph: {
+                ...t.graph,
+                nodes: t.graph.nodes.map((n) => {
+                  if (n.type !== 'output') return n;
+                  const rest = lockedInputs(n).filter((h) => !inputs.includes(h));
+                  return { ...n, data: { ...n.data, lockedInputs: (locked ? [...rest, ...inputs] : rest).join(',') } };
+                }),
+              },
+            })),
+          })),
         updateNodeData: (trackId, nodeId, patch) =>
           commit(
             mapTrack(trackId, (t) => ({
