@@ -8,7 +8,7 @@ import type { SavedFunction } from './library';
 import { defaultProject, KITS, pickColor, PRESETS, trackFromPreset, trackFromTemplate, uid, type Kit } from '../engine/presets';
 import { mutateHarmony, mutateOneNode, mutateTrack } from '../engine/mutate';
 import { blockFromSelection, deleteInputPath, insertBlock, lockedPathsBlock, pasteLockedPaths, type Block } from '../engine/graphEdit';
-import { formulaNames, isDrum, normalizeProject, songGridLength, tidyGroups, type Group, type Project, type Slider, type Song, type Track } from '../engine/project';
+import { formulaNames, isDrum, kitPrint, normalizeProject, songGridLength, tidyGroups, type Group, type Project, type Slider, type Song, type Track } from '../engine/project';
 import { CONSTANTS, FUNCTIONS, renameVariable } from '../engine/expr';
 import { ctxVars, lockedInputs } from '../engine/graph';
 
@@ -44,6 +44,8 @@ interface State {
   setProjectName: (name: string) => void;
   setSong: (patch: Partial<Song>, record?: boolean) => void;
   updateTrack: (id: string, patch: Partial<Track>, record?: boolean) => void;
+  /** give channels their own colours, in one undo step */
+  setColors: (colors: Record<string, string>, record?: boolean) => void;
   selectTrack: (id: string) => void;
   /** the channels selected together (see pickedIds; empty = just the selected one) */
   picked: string[];
@@ -137,6 +139,8 @@ interface State {
   setLocked: (trackId: string, nodeIds: string[] | 'all', locked: boolean) => void;
   /** lock one Note Out input: every node wired into it, however deep, is left alone by Mutate */
   setInputLocked: (trackId: string, input: string, locked: boolean) => void;
+  /** lock (or free) these Note Out inputs on every channel at once — one undo step */
+  setInputLockedAll: (inputs: string[], locked: boolean) => void;
   loadProject: (p: Project, savedId?: string | null) => void;
   resetProject: () => void;
   toggleTheme: () => void;
@@ -182,6 +186,7 @@ export const useStore = create<State>()(
         setProjectName: (name) => commit((p) => ({ ...p, name }), false),
         setSong: (patch, record = true) => commit((p) => ({ ...p, song: { ...p.song, ...patch } }), record),
         updateTrack: (id, patch, record = true) => commit(mapTrack(id, (t) => ({ ...t, ...patch })), record),
+        setColors: (colors, record = true) => commit((p) => ({ ...p, tracks: p.tracks.map((t) => (colors[t.id] ? { ...t, color: colors[t.id] } : t)) }), record),
         selectTrack: (id) => set({ selectedTrackId: id, picked: [] }),
         picked: [],
         pickTrack: (id, how) => {
@@ -287,6 +292,8 @@ export const useStore = create<State>()(
             song,
             tracks: layer ? [...p.tracks, ...placed] : placed,
             groups: g ? [...kept, g] : layer ? p.groups : [],
+            // a file in the kit's place: the track is no longer that kit
+            kit: layer ? p.kit : undefined,
           }));
           if (!layer) set({ currentProjectId: null });
           set({ selectedTrackId: tracks[0]?.id ?? get().selectedTrackId });
@@ -303,13 +310,13 @@ export const useStore = create<State>()(
           // the song's Length is yours: a kit never changes it — its channels fit into it
           const song: Song = { ...cur, ...withoutLength(kit.song ?? {}), ...lengthOf(cur) };
           const fitted = tracks.map((t) => fitToSong(t, song));
-          commit((p) => ({
-            ...p,
-            // a kit that replaces the garden starts a new one — unnamed, like any other
-            name: layer ? p.name : 'Untitled',
-            song,
-            tracks: layer ? [...p.tracks, ...fitted] : fitted,
-          }));
+          commit((p) => {
+            if (layer) return { ...p, song, tracks: [...p.tracks, ...fitted] };
+            // a kit that replaces the garden starts a new one — unnamed, like any other — and remembers
+            // which kit it is, as planted (so the kit can be named, flipped and shown as edited)
+            const next = { ...p, name: 'Untitled', song, tracks: fitted };
+            return { ...next, kit: { id: kit.id, name: kit.name, print: kitPrint(next) } };
+          });
           if (!layer) set({ currentProjectId: null });
           set({ selectedTrackId: tracks[0]?.id ?? null });
         },
@@ -480,7 +487,7 @@ export const useStore = create<State>()(
             return { ...p, song, tracks: p.tracks.map((t) => fitToSong(t, song)) };
           }),
         clearTracks: () => {
-          commit((p) => ({ ...p, tracks: [] }));
+          commit((p) => ({ ...p, tracks: [], kit: undefined }));
           set({ selectedTrackId: null, audition: null });
         },
         removeTrack: (id) => {
@@ -520,6 +527,21 @@ export const useStore = create<State>()(
               },
             })),
           ),
+        setInputLockedAll: (inputs, locked) =>
+          commit((p) => ({
+            ...p,
+            tracks: p.tracks.map((t) => ({
+              ...t,
+              graph: {
+                ...t.graph,
+                nodes: t.graph.nodes.map((n) => {
+                  if (n.type !== 'output') return n;
+                  const rest = lockedInputs(n).filter((h) => !inputs.includes(h));
+                  return { ...n, data: { ...n.data, lockedInputs: (locked ? [...rest, ...inputs] : rest).join(',') } };
+                }),
+              },
+            })),
+          })),
         updateNodeData: (trackId, nodeId, patch) =>
           commit(
             mapTrack(trackId, (t) => ({

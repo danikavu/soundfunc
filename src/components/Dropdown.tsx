@@ -20,7 +20,22 @@ export interface DropdownGroup {
  * A quiet field that opens a grouped list: arrow keys move, Enter picks, Esc closes.
  * `footer` is for anything extra under the list (a custom value, a hint).
  */
-export function Dropdown({ value, groups, footer, label, compact = false }: { value: ReactNode; groups: DropdownGroup[]; footer?: ReactNode; label: string; compact?: boolean }) {
+export function Dropdown({
+  value,
+  groups,
+  footer,
+  label,
+  compact = false,
+  keepOpen = false,
+}: {
+  value: ReactNode;
+  groups: DropdownGroup[];
+  footer?: ReactNode;
+  label: string;
+  compact?: boolean;
+  /** stay open after a pick — for lists of toggles */
+  keepOpen?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const [hl, setHl] = useState(-1);
   const ref = useRef<HTMLDivElement>(null);
@@ -48,7 +63,7 @@ export function Dropdown({ value, groups, footer, label, compact = false }: { va
 
   const pick = (i: number) => {
     flat[i]?.onSelect();
-    setOpen(false);
+    if (!keepOpen) setOpen(false);
   };
 
   let i = 0;

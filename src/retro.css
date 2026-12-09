@@ -1113,6 +1113,48 @@ body,
   cursor: pointer;
 }
 
+.color-more.color-group {
+  width: auto;
+  display: inline-flex;
+  gap: 1px;
+  padding: 0 2px;
+}
+.color-group i {
+  width: 4px;
+  height: 10px;
+}
+/* a ready-made range: a row of cells like the palette's, the whole row one button */
+.color-ranges {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+.color-range {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: var(--sp-2);
+  padding: 2px;
+  border: 1px solid transparent;
+  border-radius: 1px;
+  background: none;
+  cursor: pointer;
+}
+.color-range .color-cell {
+  aspect-ratio: auto;
+  height: 14px;
+}
+.color-range:hover {
+  border-color: var(--edge);
+  background: var(--paper-2);
+}
+.color-range.on {
+  outline: 1.5px solid var(--ink);
+  outline-offset: 1px;
+}
+.color-range:hover .color-cell {
+  transform: none;
+}
+
 /* scrolling a list stops at its ends instead of carrying on into the panel or the page */
 .dropdown-pop,
 .menu-pop,
@@ -1594,6 +1636,100 @@ body,
   background: var(--key-on);
   color: var(--key-on-ink);
   box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+/* rhythm kits: the planted kit's name on the key, ‹ › either side to flip through the kits */
+.kit-bar {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  margin: var(--sp-6) calc(-1 * var(--sp-2)) 0;
+  width: calc(100% + 12px);
+}
+.app .kit-bar .kit-trigger {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  margin: 0 !important;
+}
+.app .kit-bar .kit-flip {
+  height: var(--h-lg);
+  width: 26px;
+  min-width: 26px;
+  padding: 0;
+  justify-content: center;
+  font: 300 20px/1 var(--serif);
+}
+.kit-now {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.15;
+}
+.kit-now small {
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+  letter-spacing: 0.04em;
+}
+/* a long name trims, the edited star always shows */
+.kit-now b {
+  display: flex;
+  min-width: 0;
+  white-space: nowrap;
+}
+.kit-now .kit-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+/* edited since planted: a star in the accent */
+.kit-edited {
+  color: var(--accent);
+  margin-left: 2px;
+  font-weight: 700;
+}
+/* the planted kit in the list: a small lit dot before its name */
+.kit-planted-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: middle;
+}
+/* global locks: the quick Vel and Len keys (each lit while every channel holds its input) and the inputs list beside it */
+.global-locks {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.app .toolbar .global-locks > .btn {
+  height: var(--h-md);
+}
+.app .toolbar .global-locks > .btn.on,
+.app .toolbar .global-locks > .btn.on:hover {
+  background: var(--key-on);
+  color: var(--key-on-ink);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+/* the inputs list opens from a key, like the toolbar's Copy-to */
+.app .toolbar .global-locks .dropdown.compact .dropdown-field {
+  height: var(--h-md);
+  width: auto;
+  padding: 0 8px;
+  border-radius: var(--radius) !important;
+  background: linear-gradient(var(--key), var(--key-2));
+  color: var(--ink);
+  border: 1px solid var(--edge);
+  text-shadow: none;
+  font-family: var(--sans);
+  box-shadow: inset 1px 1px 0 var(--hi), inset -1px -1px 0 var(--lo);
+}
+.app .toolbar .global-locks .dropdown.compact .dropdown-value {
+  color: var(--ink);
+}
+.global-locks-more {
+  font-size: var(--fs-sm);
 }
 /* …and the math sits on the node board's own ground: the screen colour and its grid of dots */
 .score-math {

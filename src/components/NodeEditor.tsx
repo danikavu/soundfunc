@@ -372,6 +372,71 @@ function SelectionTools() {
   );
 }
 
+/** the inputs with a quick lock key of their own */
+const QUICK_LOCK = ['velocity', 'length'];
+const QUICK_LABEL: Record<string, string> = { velocity: 'Vel', length: 'Len' };
+
+/**
+ * Global locks: Note Out inputs held on every channel at once, so Mutate leaves those parts alone
+ * everywhere. A quick key each for velocity and length, and a list of every input for the rest.
+ */
+function GlobalLocks() {
+  const tracks = useStore((s) => s.project.tracks);
+  const setInputLockedAll = useStore((s) => s.setInputLockedAll);
+  const outs = tracks.map((t) => t.graph.nodes.find((n) => n.type === 'output')).filter((n): n is GNode => !!n);
+  if (!outs.length) return null;
+  const count = (input: string) => outs.filter((o) => lockedInputs(o).includes(input)).length;
+  const everywhere = (input: string) => count(input) === outs.length;
+  const channels = `${outs.length} channel${outs.length > 1 ? 's' : ''}`;
+  const toggle = (inputs: string[], lock: boolean, name: string) => {
+    setInputLockedAll(inputs, lock);
+    toast(lock ? `Locked ${name} on all ${channels} — Mutate leaves it alone · ⌘Z to undo` : `Unlocked ${name} on all ${channels}`);
+  };
+  const others = NODE_DEFS.output.inputs.filter((p) => !QUICK_LOCK.includes(p.id) && everywhere(p.id)).length;
+  return (
+    <div className="global-locks">
+      {QUICK_LOCK.map((id) => {
+        const on = everywhere(id);
+        return (
+          <button
+            key={id}
+            className={`btn ${on ? 'on' : ''}`}
+            aria-pressed={on}
+            aria-label={`Lock ${id} on every channel`}
+            onClick={() => toggle([id], !on, id)}
+            title={on ? `Unlock ${id} on every channel` : `Lock ${id} on every channel — Mutate keeps every node feeding it, on each channel’s Note Out`}
+          >
+            <Icon name={on ? 'lock' : 'unlock'} size={14} /> <span className="tb-label">{QUICK_LABEL[id]}</span>
+          </button>
+        );
+      })}
+      <Dropdown
+        compact
+        keepOpen
+        label="Lock a Note Out input on every channel"
+        value={<span className="global-locks-more" title="Lock any Note Out input on every channel">{others ? `+${others}` : 'Inputs'}</span>}
+        groups={[
+          {
+            title: `Lock on all ${channels}`,
+            items: NODE_DEFS.output.inputs.map((p) => {
+              const n = count(p.id);
+              const all = n === outs.length;
+              return {
+                key: p.id,
+                label: p.label,
+                hint: all ? 'locked everywhere' : n ? `locked on ${n} of ${outs.length}` : undefined,
+                glyph: <Icon name={all ? 'lock' : 'unlock'} size={12} />,
+                selected: all,
+                onSelect: () => toggle([p.id], !all, p.label),
+              };
+            }),
+          },
+        ]}
+      />
+    </div>
+  );
+}
+
 export function NodeEditor() {
   const track = useSelectedTrack();
   // the area shows the node board, or every channel you can hear written as math (remembered)
@@ -560,6 +625,7 @@ export function NodeEditor() {
           <Icon name="sliders" size={14} /> <span className="tb-label">Slider</span>
         </button>
         <Mutator />
+        <GlobalLocks />
         {!showMath && <SelectionTools />}
         <button
           className={`btn func-view-toggle ${showMath ? 'on' : ''}`}
