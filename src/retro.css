@@ -1697,7 +1697,7 @@ body,
   background: var(--accent);
   vertical-align: middle;
 }
-/* global locks: the quick velocity & length key (lit while every channel holds them) and the inputs list beside it */
+/* global locks: the quick Vel and Len keys (each lit while every channel holds its input) and the inputs list beside it */
 .global-locks {
   display: flex;
   align-items: center;

@@ -372,12 +372,13 @@ function SelectionTools() {
   );
 }
 
-/** the inputs the quick lock holds */
+/** the inputs with a quick lock key of their own */
 const QUICK_LOCK = ['velocity', 'length'];
+const QUICK_LABEL: Record<string, string> = { velocity: 'Vel', length: 'Len' };
 
 /**
  * Global locks: Note Out inputs held on every channel at once, so Mutate leaves those parts alone
- * everywhere. A quick button for velocity & length, and a list of every input for the rest.
+ * everywhere. A quick key each for velocity and length, and a list of every input for the rest.
  */
 function GlobalLocks() {
   const tracks = useStore((s) => s.project.tracks);
@@ -386,7 +387,6 @@ function GlobalLocks() {
   if (!outs.length) return null;
   const count = (input: string) => outs.filter((o) => lockedInputs(o).includes(input)).length;
   const everywhere = (input: string) => count(input) === outs.length;
-  const quickOn = QUICK_LOCK.every(everywhere);
   const channels = `${outs.length} channel${outs.length > 1 ? 's' : ''}`;
   const toggle = (inputs: string[], lock: boolean, name: string) => {
     setInputLockedAll(inputs, lock);
@@ -395,14 +395,21 @@ function GlobalLocks() {
   const others = NODE_DEFS.output.inputs.filter((p) => !QUICK_LOCK.includes(p.id) && everywhere(p.id)).length;
   return (
     <div className="global-locks">
-      <button
-        className={`btn ${quickOn ? 'on' : ''}`}
-        aria-pressed={quickOn}
-        onClick={() => toggle(QUICK_LOCK, !quickOn, 'velocity & length')}
-        title={quickOn ? 'Unlock velocity & length on every channel' : 'Lock velocity & length on every channel — Mutate keeps every node feeding them, on each channel’s Note Out'}
-      >
-        <Icon name={quickOn ? 'lock' : 'unlock'} size={14} /> <span className="tb-label">Vel · Len</span>
-      </button>
+      {QUICK_LOCK.map((id) => {
+        const on = everywhere(id);
+        return (
+          <button
+            key={id}
+            className={`btn ${on ? 'on' : ''}`}
+            aria-pressed={on}
+            aria-label={`Lock ${id} on every channel`}
+            onClick={() => toggle([id], !on, id)}
+            title={on ? `Unlock ${id} on every channel` : `Lock ${id} on every channel — Mutate keeps every node feeding it, on each channel’s Note Out`}
+          >
+            <Icon name={on ? 'lock' : 'unlock'} size={14} /> <span className="tb-label">{QUICK_LABEL[id]}</span>
+          </button>
+        );
+      })}
       <Dropdown
         compact
         keepOpen
