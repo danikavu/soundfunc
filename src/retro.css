@@ -1637,6 +1637,66 @@ body,
   color: var(--key-on-ink);
   box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45);
 }
+/* rhythm kits: the planted kit's name on the key, ‹ › either side to flip through the kits */
+.kit-bar {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  margin: var(--sp-6) calc(-1 * var(--sp-2)) 0;
+  width: calc(100% + 12px);
+}
+.app .kit-bar .kit-trigger {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  margin: 0 !important;
+}
+.app .kit-bar .kit-flip {
+  height: var(--h-lg);
+  width: 26px;
+  min-width: 26px;
+  padding: 0;
+  justify-content: center;
+  font: 300 20px/1 var(--serif);
+}
+.kit-now {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.15;
+}
+.kit-now small {
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+  letter-spacing: 0.04em;
+}
+/* a long name trims, the edited star always shows */
+.kit-now b {
+  display: flex;
+  min-width: 0;
+  white-space: nowrap;
+}
+.kit-now .kit-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+/* edited since planted: a star in the accent */
+.kit-edited {
+  color: var(--accent);
+  margin-left: 2px;
+  font-weight: 700;
+}
+/* the planted kit in the list: a small lit dot before its name */
+.kit-planted-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: middle;
+}
 /* global locks: the quick velocity & length key (lit while every channel holds them) and the inputs list beside it */
 .global-locks {
   display: flex;

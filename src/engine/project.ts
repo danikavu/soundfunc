@@ -224,6 +224,26 @@ export interface Project {
   song: Song;
   tracks: Track[];
   groups?: Group[];
+  /** the rhythm kit this track was planted from, and the fingerprint of it as planted (see kitPrint) */
+  kit?: { id: string; name: string; print: string };
+}
+
+/**
+ * A fingerprint of what a kit plants: the song and every channel's sound, grid and nodes — not
+ * mute / solo / lock, colour, where nodes sit on the board or what is selected. When it no longer
+ * matches the one taken at planting, the kit has been edited (and undoing back makes it match again).
+ */
+export function kitPrint(p: Pick<Project, 'song' | 'tracks'>): string {
+  const tracks = p.tracks.map(({ muted: _m, solo: _s, locked: _l, color: _c, graph, ...t }) => ({
+    ...t,
+    nodes: graph.nodes.map((n) => [n.id, n.type, n.data]),
+    edges: graph.edges.map((e) => [e.source, e.sourceHandle, e.target, e.targetHandle]),
+  }));
+  const s = JSON.stringify([p.song, tracks]);
+  // FNV-1a, 32 bits
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193);
+  return `${(h >>> 0).toString(36)}:${s.length}`;
 }
 
 /** the groups that make up a list: as runs of channels, in its order */

@@ -78,7 +78,7 @@ const FIXTURES: Preset[] = [
   },
 ];
 const ALL_PRESETS = [...PRESETS, ...FIXTURES];
-import { HARMONY_VARS, SONG_DEFAULTS, harmonyAt, normalizeProject, renderTrack, scaleLength, songBeats, type Project, type Track } from './project';
+import { HARMONY_VARS, SONG_DEFAULTS, harmonyAt, kitPrint, normalizeProject, renderTrack, scaleLength, songBeats, type Project, type Track } from './project';
 import { chordName, chordTones, limitPitch, PROGRESSIONS, spellDegree } from './music';
 import { mulberry32, mutateFormula, mutateOneNode, mutateTimbre, mutateTrack, musicalScore } from './mutate';
 import { pickedIds, useStore } from '../state/store';
@@ -2133,5 +2133,22 @@ describe('MPE: tone(), slide, and the fat synths', () => {
       const moves = (a: number[]) => Math.max(...a) - Math.min(...a) > 0.05;
       expect(moves(e!.bend) || moves(e!.pressure) || moves(e!.slide), p.id).toBe(true);
     }
+  });
+});
+
+describe('rhythm kit: edited or not', () => {
+  it('the fingerprint changes with what the kit plays — not with mute, solo, lock, colour or where nodes sit', () => {
+    const p = defaultProject();
+    const base = kitPrint(p);
+    const t0 = p.tracks[0];
+    const withTrack = (patch: Partial<Track>) => ({ ...p, tracks: [{ ...t0, ...patch }, ...p.tracks.slice(1)] });
+    expect(kitPrint(withTrack({ muted: true, solo: true, locked: true, color: '#123456' }))).toBe(base);
+    const moved = { ...t0.graph, nodes: t0.graph.nodes.map((n) => ({ ...n, position: { x: n.position.x + 50, y: 0 } })) };
+    expect(kitPrint(withTrack({ graph: moved }))).toBe(base);
+    expect(kitPrint(withTrack({ volume: 0.123 }))).not.toBe(base);
+    const n0 = t0.graph.nodes.find((n) => n.type !== 'output')!;
+    const edited = { ...t0.graph, nodes: t0.graph.nodes.map((n) => (n === n0 ? { ...n, data: { ...n.data, _x: 1 } } : n)) };
+    expect(kitPrint(withTrack({ graph: edited }))).not.toBe(base);
+    expect(kitPrint({ ...p, song: { ...p.song, bpm: p.song.bpm + 1 } })).not.toBe(base);
   });
 });

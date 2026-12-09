@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { SCALES, spellDegree } from '../engine/music';
 import { KIT_GROUPS, KITS, TRACK_COLORS, kitGroupOf, type KitGroup } from '../engine/presets';
-import { isDrum, voiceLabel, type Waveform } from '../engine/project';
+import { isDrum, kitPrint, voiceLabel, type Waveform } from '../engine/project';
 import { asKit, kitFile, kitOf, readKitFile, savedKitOf, useLibrary } from '../state/library';
 import { useStore } from '../state/store';
 import { toast } from './TopBar';
@@ -26,6 +26,23 @@ export function KitPicker() {
   // your own kits first, then the built-in ones
   const allKits = [...mine.map(asKit), ...KITS];
   const kit = allKits.find((k) => k.id === kitId) ?? KITS[0];
+  // the order the list shows them in — what ‹ › flip through
+  const ordered = (Object.keys(KIT_GROUPS) as KitGroup[]).flatMap((g) => allKits.filter((k) => kitGroupOf(k) === g));
+  // the kit this track was planted from, and whether it has been changed since
+  const planted = useStore((s) => s.project.kit);
+  const tracks = useStore((s) => s.project.tracks);
+  const song = useStore((s) => s.project.song);
+  const edited = useMemo(() => !!planted && kitPrint({ tracks, song }) !== planted.print, [planted, tracks, song]);
+  const at = planted ? ordered.findIndex((k) => k.id === planted.id) : -1;
+  /** plant the kit before (-1) or after (+1) the one planted, round the list */
+  const flip = (dir: 1 | -1) => {
+    if (!ordered.length) return;
+    const next = ordered[(((at < 0 ? (dir > 0 ? -1 : 0) : at) + dir) % ordered.length + ordered.length) % ordered.length];
+    const was = planted && edited ? planted.name : null;
+    addKit(next, false);
+    setKitId(next.id);
+    toast(`${next.name} · ${ordered.indexOf(next) + 1} of ${ordered.length}${was ? ` — your edits to ${was}: ⌘Z` : ''}`);
+  };
 
   const saveCurrent = () => {
     const name = (naming ?? '').trim();
@@ -52,14 +69,18 @@ export function KitPicker() {
     return (
       <li key={k.id} className="kit-row">
         <button
-          className={k.id === kitId ? 'on' : ''}
+          className={`${k.id === kitId ? 'on' : ''} ${planted?.id === k.id ? 'planted' : ''}`}
           onMouseEnter={() => setKitId(k.id)}
           onFocus={() => setKitId(k.id)}
           onClick={() => setKitId(k.id)}
           onDoubleClick={() => replaceWith(k)}
           title="Double-click to replace the track with this kit"
         >
-          <span className="serif">{k.name}</span>
+          <span className="serif">
+            {planted?.id === k.id && <span className="kit-planted-dot" title={edited ? 'Planted — edited' : 'Planted'} aria-label="planted" />}
+            {k.name}
+            {planted?.id === k.id && edited && <span className="kit-edited">*</span>}
+          </span>
           <small>
             {k.song?.bpm ? `${k.song.bpm} bpm · ` : ''}
             {k.tracks.length} channels
@@ -115,14 +136,52 @@ export function KitPicker() {
 
   return (
     <>
-      <button ref={btn} className={`kit-trigger ${open ? 'open' : ''}`} onClick={() => setOpen((o) => !o)} aria-expanded={open}>
-        <span>
-          <b className="serif">Rhythm kits</b>
-        </span>
-        <span className="kit-chevron" aria-hidden>
-          ›
-        </span>
-      </button>
+      <div className={`kit-bar ${planted ? 'has-kit' : ''}`}>
+        {planted && (
+          <button className="btn kit-flip" onClick={() => flip(-1)} title="The kit before — replaces the track (⌘Z brings it back)" aria-label="Previous kit">
+            ‹
+          </button>
+        )}
+        <button
+          ref={btn}
+          className={`kit-trigger ${open ? 'open' : ''}`}
+          onClick={() => {
+            // open on the planted kit
+            if (!open && planted && allKits.some((k) => k.id === planted.id)) setKitId(planted.id);
+            setOpen((o) => !o);
+          }}
+          aria-expanded={open}
+          title={planted ? `${planted.name}${edited ? ' — edited since you planted it' : ''} · all rhythm kits` : 'Rhythm kits'}
+        >
+          {planted ? (
+            <span className="kit-now">
+              <small>
+                Rhythm kit{at >= 0 ? ` · ${at + 1}/${ordered.length}` : ''}
+              </small>
+              <b className="serif">
+                <span className="kit-name">{planted.name}</span>
+                {edited && (
+                  <span className="kit-edited" aria-label="edited">
+                    *
+                  </span>
+                )}
+              </b>
+            </span>
+          ) : (
+            <span>
+              <b className="serif">Rhythm kits</b>
+            </span>
+          )}
+          <span className="kit-chevron" aria-hidden>
+            ›
+          </span>
+        </button>
+        {planted && (
+          <button className="btn kit-flip" onClick={() => flip(1)} title="The next kit — replaces the track (⌘Z brings it back)" aria-label="Next kit">
+            ›
+          </button>
+        )}
+      </div>
 
       {open && (
         <div className="kit-pop" ref={pop} style={{ left: pos.left, top: pos.top }} role="dialog" aria-label="Rhythm kits">

@@ -8,7 +8,7 @@ import type { SavedFunction } from './library';
 import { defaultProject, KITS, pickColor, PRESETS, trackFromPreset, trackFromTemplate, uid, type Kit } from '../engine/presets';
 import { mutateHarmony, mutateOneNode, mutateTrack } from '../engine/mutate';
 import { blockFromSelection, deleteInputPath, insertBlock, lockedPathsBlock, pasteLockedPaths, type Block } from '../engine/graphEdit';
-import { formulaNames, isDrum, normalizeProject, songGridLength, tidyGroups, type Group, type Project, type Slider, type Song, type Track } from '../engine/project';
+import { formulaNames, isDrum, kitPrint, normalizeProject, songGridLength, tidyGroups, type Group, type Project, type Slider, type Song, type Track } from '../engine/project';
 import { CONSTANTS, FUNCTIONS, renameVariable } from '../engine/expr';
 import { ctxVars, lockedInputs } from '../engine/graph';
 
@@ -292,6 +292,8 @@ export const useStore = create<State>()(
             song,
             tracks: layer ? [...p.tracks, ...placed] : placed,
             groups: g ? [...kept, g] : layer ? p.groups : [],
+            // a file in the kit's place: the track is no longer that kit
+            kit: layer ? p.kit : undefined,
           }));
           if (!layer) set({ currentProjectId: null });
           set({ selectedTrackId: tracks[0]?.id ?? get().selectedTrackId });
@@ -308,13 +310,13 @@ export const useStore = create<State>()(
           // the song's Length is yours: a kit never changes it — its channels fit into it
           const song: Song = { ...cur, ...withoutLength(kit.song ?? {}), ...lengthOf(cur) };
           const fitted = tracks.map((t) => fitToSong(t, song));
-          commit((p) => ({
-            ...p,
-            // a kit that replaces the garden starts a new one — unnamed, like any other
-            name: layer ? p.name : 'Untitled',
-            song,
-            tracks: layer ? [...p.tracks, ...fitted] : fitted,
-          }));
+          commit((p) => {
+            if (layer) return { ...p, song, tracks: [...p.tracks, ...fitted] };
+            // a kit that replaces the garden starts a new one — unnamed, like any other — and remembers
+            // which kit it is, as planted (so the kit can be named, flipped and shown as edited)
+            const next = { ...p, name: 'Untitled', song, tracks: fitted };
+            return { ...next, kit: { id: kit.id, name: kit.name, print: kitPrint(next) } };
+          });
           if (!layer) set({ currentProjectId: null });
           set({ selectedTrackId: tracks[0]?.id ?? null });
         },
@@ -485,7 +487,7 @@ export const useStore = create<State>()(
             return { ...p, song, tracks: p.tracks.map((t) => fitToSong(t, song)) };
           }),
         clearTracks: () => {
-          commit((p) => ({ ...p, tracks: [] }));
+          commit((p) => ({ ...p, tracks: [], kit: undefined }));
           set({ selectedTrackId: null, audition: null });
         },
         removeTrack: (id) => {
