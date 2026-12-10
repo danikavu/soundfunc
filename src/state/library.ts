@@ -1,5 +1,6 @@
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { createJSONStorage, persist } from 'zustand/middleware';
+import { bigStorage } from './bigStorage';
 import { uid, type Kit } from '../engine/presets';
 import { SCALES, spellDegree } from '../engine/music';
 import type { Block } from '../engine/graphEdit';
@@ -311,6 +312,7 @@ export const useLibrary = create<Library>()(
     }),
     {
       name: 'soundfunc-library',
+      storage: createJSONStorage(() => bigStorage),
       version: 1,
       merge: (persisted, current) => {
         const p = persisted as Partial<Library> | undefined;

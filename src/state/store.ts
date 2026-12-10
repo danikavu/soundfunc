@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { createJSONStorage, persist } from 'zustand/middleware';
+import { bigStorage } from './bigStorage';
 import type { GEdge, GNode, Graph, NodeData } from '../engine/graph';
 import type { EditResult } from '../engine/graphEdit';
 import { applyGrid, gridOf, type Grid } from '../engine/steps';
@@ -611,6 +612,7 @@ export const useStore = create<State>()(
     },
     {
       name: 'soundfunc',
+      storage: createJSONStorage(() => bigStorage),
       version: 2,
       // projects saved by older versions just get the new track fields filled in
       migrate: (state) => {
