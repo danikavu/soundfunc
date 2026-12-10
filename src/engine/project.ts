@@ -300,6 +300,7 @@ export function normalizeProject(p: Project): Project {
   return tidyGroups({
     name: p.name ?? 'Untitled',
     groups: p.groups,
+    ...(p.kit ? { kit: p.kit } : {}),
     song,
     tracks: p.tracks.map((t) => {
       // tracks used to carry their own loop length; the song's length rules now

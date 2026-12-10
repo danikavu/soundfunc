@@ -7,6 +7,8 @@ import { Icon } from './ui';
 
 /** Save the current garden (overwriting its saved copy, if it has one). ⌘S */
 export function saveGarden(asCopy = false) {
+  // what is saved is the new baseline for the planted kit's edited mark (*)
+  useStore.getState().markKitSaved();
   const { project, currentProjectId, setCurrentProjectId, setProjectName } = useStore.getState();
   const { saveProject, projects } = useLibrary.getState();
   let target = asCopy ? null : currentProjectId;

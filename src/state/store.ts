@@ -31,6 +31,8 @@ interface State {
   /** the saved garden this project came from (null = never saved) */
   currentProjectId: string | null;
   setCurrentProjectId: (id: string | null) => void;
+  /** saving: the planted kit's "edited" mark now measures from what was saved (no undo step) */
+  markKitSaved: () => void;
   theme: 'light' | 'dark';
   playing: boolean;
   /** the "function in full" sheet */
@@ -175,6 +177,12 @@ export const useStore = create<State>()(
         selectedTrackId: null,
         currentProjectId: null,
         setCurrentProjectId: (currentProjectId) => set({ currentProjectId }),
+        markKitSaved: () => {
+          const p = get().project;
+          if (!p.kit) return;
+          const print = kitPrint(p);
+          if (print !== p.kit.print) set({ project: { ...p, kit: { ...p.kit, print } } });
+        },
         theme: 'light',
         playing: false,
         chaos: DEFAULT_CHAOS,
