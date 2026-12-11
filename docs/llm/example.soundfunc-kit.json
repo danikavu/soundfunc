@@ -1,0 +1,604 @@
+{
+  "kind": "soundfunc-kits",
+  "version": 1,
+  "kits": [
+    {
+      "id": "template-groove",
+      "name": "Template Groove",
+      "description": "An example kit: kick, snare, hats, a bass and chords on the harmony, and a gliding lead that plays every other four bars",
+      "savedAt": 0,
+      "song": {
+        "bpm": 90,
+        "root": 2,
+        "scale": "minor",
+        "harmony": "pick(bar, 0, 5, 3, 4)",
+        "repeat": "evolve",
+        "pitchRange": {
+          "mode": "wrap",
+          "low": 24,
+          "high": 96
+        },
+        "lengthMode": "fixed",
+        "lengthBeats": 16
+      },
+      "tracks": [
+        {
+          "name": "Kick",
+          "waveform": "kick",
+          "steps": 16,
+          "stepBeats": 0.25,
+          "volume": 0.9,
+          "send": 0.08,
+          "synth": {
+            "tone": -0.2,
+            "decay": 1.1,
+            "drive": 0.2
+          },
+          "graph": {
+            "nodes": [
+              {
+                "id": "beat",
+                "type": "pattern",
+                "position": {
+                  "x": 0,
+                  "y": 0
+                },
+                "data": {
+                  "pattern": "X.......X.x.....",
+                  "rotate": 0
+                }
+              },
+              {
+                "id": "out",
+                "type": "output",
+                "position": {
+                  "x": 720,
+                  "y": 0
+                },
+                "data": {}
+              }
+            ],
+            "edges": [
+              {
+                "id": "e1",
+                "source": "beat",
+                "sourceHandle": "out",
+                "target": "out",
+                "targetHandle": "velocity"
+              }
+            ]
+          }
+        },
+        {
+          "name": "Snare",
+          "waveform": "snare",
+          "steps": 16,
+          "stepBeats": 0.25,
+          "volume": 0.75,
+          "send": 0.2,
+          "graph": {
+            "nodes": [
+              {
+                "id": "beat",
+                "type": "pattern",
+                "position": {
+                  "x": 0,
+                  "y": 0
+                },
+                "data": {
+                  "pattern": "....X.......X..o",
+                  "rotate": 0
+                }
+              },
+              {
+                "id": "late",
+                "type": "number",
+                "position": {
+                  "x": 0,
+                  "y": 150
+                },
+                "data": {
+                  "value": 0.06,
+                  "min": 0,
+                  "max": 0.95
+                }
+              },
+              {
+                "id": "out",
+                "type": "output",
+                "position": {
+                  "x": 720,
+                  "y": 0
+                },
+                "data": {}
+              }
+            ],
+            "edges": [
+              {
+                "id": "e1",
+                "source": "beat",
+                "sourceHandle": "out",
+                "target": "out",
+                "targetHandle": "velocity"
+              },
+              {
+                "id": "e2",
+                "source": "late",
+                "sourceHandle": "out",
+                "target": "out",
+                "targetHandle": "shift"
+              }
+            ]
+          }
+        },
+        {
+          "name": "Hats",
+          "waveform": "hat",
+          "steps": 16,
+          "stepBeats": 0.25,
+          "volume": 0.55,
+          "pan": 0.25,
+          "swing": 0.12,
+          "send": 0.1,
+          "graph": {
+            "nodes": [
+              {
+                "id": "vel",
+                "type": "expr",
+                "position": {
+                  "x": 0,
+                  "y": 0
+                },
+                "data": {
+                  "formula": "0.3 + 0.35*every(n, 2) + 0.25*chance(n + 16*k, 0.3, 7)"
+                }
+              },
+              {
+                "id": "roll",
+                "type": "expr",
+                "position": {
+                  "x": 0,
+                  "y": 150
+                },
+                "data": {
+                  "formula": "n % 16 == 14 ? 3 : 1"
+                }
+              },
+              {
+                "id": "out",
+                "type": "output",
+                "position": {
+                  "x": 720,
+                  "y": 0
+                },
+                "data": {}
+              }
+            ],
+            "edges": [
+              {
+                "id": "e1",
+                "source": "vel",
+                "sourceHandle": "out",
+                "target": "out",
+                "targetHandle": "velocity"
+              },
+              {
+                "id": "e2",
+                "source": "roll",
+                "sourceHandle": "out",
+                "target": "out",
+                "targetHandle": "ratchet"
+              }
+            ]
+          }
+        },
+        {
+          "name": "Bass",
+          "waveform": "triangle",
+          "octave": 2,
+          "steps": 16,
+          "stepBeats": 0.25,
+          "volume": 0.85,
+          "send": 0.1,
+          "synth": {
+            "drive": 0.15,
+            "sub": 0.3
+          },
+          "graph": {
+            "nodes": [
+              {
+                "id": "time",
+                "type": "step",
+                "position": {
+                  "x": 0,
+                  "y": 0
+                },
+                "data": {}
+              },
+              {
+                "id": "line",
+                "type": "list",
+                "position": {
+                  "x": 0,
+                  "y": 150
+                },
+                "data": {
+                  "values": "0 0 4 2",
+                  "every": 4
+                }
+              },
+              {
+                "id": "gate",
+                "type": "euclid",
+                "position": {
+                  "x": 0,
+                  "y": 300
+                },
+                "data": {
+                  "pulses": 5,
+                  "length": 16,
+                  "rotate": 0
+                }
+              },
+              {
+                "id": "len",
+                "type": "number",
+                "position": {
+                  "x": 0,
+                  "y": 450
+                },
+                "data": {
+                  "value": 1.5,
+                  "min": 0,
+                  "max": 16
+                }
+              },
+              {
+                "id": "sum",
+                "type": "math",
+                "position": {
+                  "x": 240,
+                  "y": 0
+                },
+                "data": {
+                  "op": "add",
+                  "b": 0
+                }
+              },
+              {
+                "id": "out",
+                "type": "output",
+                "position": {
+                  "x": 720,
+                  "y": 0
+                },
+                "data": {}
+              }
+            ],
+            "edges": [
+              {
+                "id": "e1",
+                "source": "time",
+                "sourceHandle": "h",
+                "target": "sum",
+                "targetHandle": "a"
+              },
+              {
+                "id": "e2",
+                "source": "line",
+                "sourceHandle": "out",
+                "target": "sum",
+                "targetHandle": "b"
+              },
+              {
+                "id": "e3",
+                "source": "sum",
+                "sourceHandle": "out",
+                "target": "out",
+                "targetHandle": "pitch"
+              },
+              {
+                "id": "e4",
+                "source": "gate",
+                "sourceHandle": "out",
+                "target": "out",
+                "targetHandle": "velocity"
+              },
+              {
+                "id": "e5",
+                "source": "len",
+                "sourceHandle": "out",
+                "target": "out",
+                "targetHandle": "length"
+              }
+            ]
+          }
+        },
+        {
+          "name": "Chords",
+          "waveform": "keys",
+          "octave": 4,
+          "steps": 16,
+          "stepBeats": 0.25,
+          "volume": 0.6,
+          "send": 0.5,
+          "synth": {
+            "chorus": 0.45,
+            "sauce": 0.2
+          },
+          "graph": {
+            "nodes": [
+              {
+                "id": "time",
+                "type": "step",
+                "position": {
+                  "x": 0,
+                  "y": 0
+                },
+                "data": {}
+              },
+              {
+                "id": "hits",
+                "type": "expr",
+                "position": {
+                  "x": 0,
+                  "y": 150
+                },
+                "data": {
+                  "formula": "every(n, 8) * 0.65"
+                }
+              },
+              {
+                "id": "size",
+                "type": "number",
+                "position": {
+                  "x": 0,
+                  "y": 300
+                },
+                "data": {
+                  "value": 4,
+                  "min": 1,
+                  "max": 8
+                }
+              },
+              {
+                "id": "thirds",
+                "type": "number",
+                "position": {
+                  "x": 0,
+                  "y": 450
+                },
+                "data": {
+                  "value": 2,
+                  "min": 1,
+                  "max": 4
+                }
+              },
+              {
+                "id": "inv",
+                "type": "expr",
+                "position": {
+                  "x": 0,
+                  "y": 600
+                },
+                "data": {
+                  "formula": "h > 3 ? 1 : 0"
+                }
+              },
+              {
+                "id": "hold",
+                "type": "number",
+                "position": {
+                  "x": 0,
+                  "y": 750
+                },
+                "data": {
+                  "value": 7.5,
+                  "min": 0,
+                  "max": 64
+                }
+              },
+              {
+                "id": "roll",
+                "type": "number",
+                "position": {
+                  "x": 0,
+                  "y": 900
+                },
+                "data": {
+                  "value": 0.04,
+                  "min": -0.5,
+                  "max": 0.5
+                }
+              },
+              {
+                "id": "out",
+                "type": "output",
+                "position": {
+                  "x": 720,
+                  "y": 0
+                },
+                "data": {}
+              }
+            ],
+            "edges": [
+              {
+                "id": "e1",
+                "source": "time",
+                "sourceHandle": "h",
+                "target": "out",
+                "targetHandle": "pitch"
+              },
+              {
+                "id": "e2",
+                "source": "hits",
+                "sourceHandle": "out",
+                "target": "out",
+                "targetHandle": "velocity"
+              },
+              {
+                "id": "e3",
+                "source": "size",
+                "sourceHandle": "out",
+                "target": "out",
+                "targetHandle": "chord"
+              },
+              {
+                "id": "e4",
+                "source": "thirds",
+                "sourceHandle": "out",
+                "target": "out",
+                "targetHandle": "stack"
+              },
+              {
+                "id": "e5",
+                "source": "inv",
+                "sourceHandle": "out",
+                "target": "out",
+                "targetHandle": "inversion"
+              },
+              {
+                "id": "e6",
+                "source": "hold",
+                "sourceHandle": "out",
+                "target": "out",
+                "targetHandle": "length"
+              },
+              {
+                "id": "e7",
+                "source": "roll",
+                "sourceHandle": "out",
+                "target": "out",
+                "targetHandle": "strum"
+              }
+            ]
+          }
+        },
+        {
+          "name": "Glide lead",
+          "waveform": "flute",
+          "playMode": "glide",
+          "quantize": true,
+          "glide": 0.08,
+          "octave": 5,
+          "steps": 16,
+          "stepBeats": 0.25,
+          "volume": 0.5,
+          "pan": -0.2,
+          "send": 0.6,
+          "graph": {
+            "nodes": [
+              {
+                "id": "time",
+                "type": "step",
+                "position": {
+                  "x": 0,
+                  "y": 0
+                },
+                "data": {}
+              },
+              {
+                "id": "shape",
+                "type": "wave",
+                "position": {
+                  "x": 0,
+                  "y": 150
+                },
+                "data": {
+                  "shape": "sine",
+                  "cycles": 2,
+                  "amp": 2,
+                  "offset": 2
+                }
+              },
+              {
+                "id": "swell",
+                "type": "curve",
+                "position": {
+                  "x": 0,
+                  "y": 300
+                },
+                "data": {
+                  "points": "0:0:0 0.25:1:0.4 0.75:0.8:0 1:0:-0.3",
+                  "repeats": 4,
+                  "lo": 0,
+                  "hi": 0.8
+                }
+              },
+              {
+                "id": "sum",
+                "type": "math",
+                "position": {
+                  "x": 240,
+                  "y": 0
+                },
+                "data": {
+                  "op": "add",
+                  "b": 0
+                }
+              },
+              {
+                "id": "form",
+                "type": "sections",
+                "position": {
+                  "x": 240,
+                  "y": 150
+                },
+                "data": {
+                  "lengths": "4 4",
+                  "unit": "bars"
+                }
+              },
+              {
+                "id": "out",
+                "type": "output",
+                "position": {
+                  "x": 720,
+                  "y": 0
+                },
+                "data": {}
+              }
+            ],
+            "edges": [
+              {
+                "id": "e1",
+                "source": "shape",
+                "sourceHandle": "out",
+                "target": "sum",
+                "targetHandle": "a"
+              },
+              {
+                "id": "e2",
+                "source": "time",
+                "sourceHandle": "h",
+                "target": "sum",
+                "targetHandle": "b"
+              },
+              {
+                "id": "e3",
+                "source": "sum",
+                "sourceHandle": "out",
+                "target": "out",
+                "targetHandle": "pitch"
+              },
+              {
+                "id": "e4",
+                "source": "swell",
+                "sourceHandle": "out",
+                "target": "form",
+                "targetHandle": "A"
+              },
+              {
+                "id": "e5",
+                "source": "form",
+                "sourceHandle": "out",
+                "target": "out",
+                "targetHandle": "velocity"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
