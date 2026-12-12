@@ -545,7 +545,7 @@ export function mutateTimbre(src: string, chaos: number, seed = Date.now(), trie
 
 export function mutateTrack(track: Track, song: Song, chaos: number, seed = Date.now(), candidates = 40): MutationResult {
   const rng = mulberry32(seed);
-  const orig = renderTrack(track, song, 0, false);
+  const orig = renderTrack(track, song, 0, false, true);
   let best: MutationResult = { track, score: -Infinity, tried: 0 };
   for (let i = 0; i < candidates; i++) {
     // experimental mode sometimes compounds two mutations
@@ -554,7 +554,7 @@ export function mutateTrack(track: Track, song: Song, chaos: number, seed = Date
     const cand: Track = { ...track, graph };
     // the custom wave is locked unless the user unlocked it (the Sound tab's own Mutate wave changes it on its own)
     if (track.waveform === 'custom' && track.timbreUnlocked && rng() < 0.2 + chaos * 0.4) cand.timbre = mutateFormula(track.timbre, chaos, rng, TIMBRE_VARS);
-    const score = musicalScore(renderTrack(cand, song, 0, false), orig, track, song, chaos);
+    const score = musicalScore(renderTrack(cand, song, 0, false, true), orig, track, song, chaos);
     // a touch of randomness so equal-scoring candidates don't always win in order
     const jitter = rng() * 0.2 * (0.3 + chaos);
     if (score + jitter > best.score) best = { track: cand, score: score + jitter, tried: i + 1 };
@@ -572,7 +572,7 @@ export function mutateOneNode(track: Track, song: Song, nodeId: string, chaos: n
   if (!node || !NODE_DEFS[node.type]?.params.length || node.data.locked || inputLockedNodes(track.graph).has(nodeId)) return { track, score: -Infinity, tried: 0 };
   const rng = mulberry32(seed);
   const onPitch = pitchPath(track.graph).has(nodeId);
-  const orig = renderTrack(track, song, 0, false);
+  const orig = renderTrack(track, song, 0, false, true);
   const same = JSON.stringify(node.data);
   let best: MutationResult = { track, score: -Infinity, tried: candidates };
   let fallback: Track | null = null;
@@ -580,7 +580,7 @@ export function mutateOneNode(track: Track, song: Song, nodeId: string, chaos: n
     const data = mutateNodeData(node, chaos, rng, onPitch);
     if (JSON.stringify(data) === same) continue;
     const cand: Track = { ...track, graph: { ...track.graph, nodes: track.graph.nodes.map((n) => (n.id === nodeId ? { ...n, data } : n)) } };
-    const r = renderTrack(cand, song, 0, false);
+    const r = renderTrack(cand, song, 0, false, true);
     if (r.errors.size && !orig.errors.size) continue;
     fallback ??= cand;
     const score = musicalScore(r, orig, track, song, chaos) + rng() * 0.2 * (0.3 + chaos);

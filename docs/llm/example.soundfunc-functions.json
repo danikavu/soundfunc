@@ -1,0 +1,134 @@
+{
+  "kind": "soundfunc-functions",
+  "version": 1,
+  "functions": [
+    {
+      "id": "scooped-lead",
+      "name": "Scooped lead",
+      "description": "A sawtooth lead on the harmony; every note scoops up two semitones into pitch",
+      "savedAt": 0,
+      "track": {
+        "waveform": "sawtooth",
+        "octave": 4,
+        "steps": 16,
+        "stepBeats": 0.25,
+        "volume": 0.6,
+        "send": 0.4,
+        "synth": {
+          "cutoff": 0.5,
+          "envAmount": 0.4,
+          "sauce": 0.3
+        },
+        "graph": {
+          "nodes": [
+            {
+              "id": "time",
+              "type": "step",
+              "position": {
+                "x": 0,
+                "y": 0
+              },
+              "data": {}
+            },
+            {
+              "id": "tune",
+              "type": "expr",
+              "position": {
+                "x": 0,
+                "y": 150
+              },
+              "data": {
+                "formula": "h + pick(n/2, 0, 2, 4, 2, 5, 4, 2, 1)"
+              }
+            },
+            {
+              "id": "beat",
+              "type": "pattern",
+              "position": {
+                "x": 0,
+                "y": 300
+              },
+              "data": {
+                "pattern": "x.x.x..xx.x.x...",
+                "rotate": 0
+              }
+            },
+            {
+              "id": "hold",
+              "type": "number",
+              "position": {
+                "x": 0,
+                "y": 450
+              },
+              "data": {
+                "value": 1.8,
+                "min": 0,
+                "max": 16
+              }
+            },
+            {
+              "id": "scoop",
+              "type": "curve",
+              "position": {
+                "x": 240,
+                "y": 0
+              },
+              "data": {
+                "points": "0:0:0.5 1:1:0",
+                "repeats": 1,
+                "lo": -2,
+                "hi": 0
+              }
+            },
+            {
+              "id": "out",
+              "type": "output",
+              "position": {
+                "x": 720,
+                "y": 0
+              },
+              "data": {}
+            }
+          ],
+          "edges": [
+            {
+              "id": "e1",
+              "source": "tune",
+              "sourceHandle": "out",
+              "target": "out",
+              "targetHandle": "pitch"
+            },
+            {
+              "id": "e2",
+              "source": "beat",
+              "sourceHandle": "out",
+              "target": "out",
+              "targetHandle": "velocity"
+            },
+            {
+              "id": "e3",
+              "source": "hold",
+              "sourceHandle": "out",
+              "target": "out",
+              "targetHandle": "length"
+            },
+            {
+              "id": "e4",
+              "source": "time",
+              "sourceHandle": "np",
+              "target": "scoop",
+              "targetHandle": "p"
+            },
+            {
+              "id": "e5",
+              "source": "scoop",
+              "sourceHandle": "out",
+              "target": "out",
+              "targetHandle": "bend"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

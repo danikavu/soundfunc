@@ -60,7 +60,7 @@ export function App() {
         if (toggleLockSelected()) e.preventDefault();
       } else if (e.key.toLowerCase() === 'r' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
-        runMutate(e.shiftKey ? 'garden' : 'track');
+        void runMutate(e.shiftKey ? 'garden' : 'track');
       } else if (e.key.toLowerCase() === 'j' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         void toggleRecord();

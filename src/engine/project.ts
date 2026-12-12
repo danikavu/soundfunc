@@ -197,6 +197,17 @@ function harmonyFn(src: string): Compiled | null {
   return harmonyCache.get(src)!;
 }
 
+/**
+ * What of the song a channel's notes depend on — key, scale, pitch range and harmony; not tempo,
+ * volume, reverb or export settings. Renders are kept while it stays the same.
+ */
+const renderKeys = new WeakMap<Song, string>();
+export function songRenderKey(song: Song): string {
+  let k = renderKeys.get(song);
+  if (k === undefined) renderKeys.set(song, (k = JSON.stringify([song.root, song.scale, song.harmony ?? '0', song.pitchRange ?? null])));
+  return k;
+}
+
 /** what the harmony formula can read — it belongs to the song, so no track's sliders */
 export const HARMONY_VARS = ['bar', 'k', 'L', 'beat'] as const;
 
@@ -300,6 +311,7 @@ export function normalizeProject(p: Project): Project {
   return tidyGroups({
     name: p.name ?? 'Untitled',
     groups: p.groups,
+    ...(p.kit ? { kit: p.kit } : {}),
     song,
     tracks: p.tracks.map((t) => {
       // tracks used to carry their own loop length; the song's length rules now
@@ -410,7 +422,12 @@ const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 /** samples per step: glide tracks are sampled finely enough for smooth bends */
 export const curveRes = (track: Track) => (track.playMode === 'glide' ? 16 : Math.max(1, Math.min(16, Math.floor(1024 / track.steps))));
 
-export function renderTrack(track: Track, song: Song, loop = 0, withTraces = true): TrackRender {
+/**
+ * Every note and the continuous curve of one pass of a channel. `lite` is for scoring many candidates
+ * (Mutate): the curve one sample a step and no per-note bend / pressure / slide — the notes themselves,
+ * and the curve at each step, are exactly the full render's.
+ */
+export function renderTrack(track: Track, song: Song, loop = 0, withTraces = true, lite = false): TrackRender {
   const program = compileGraph(track.graph, sliderNames(track));
   const vars = sliderValues(track);
   const traces = withTraces ? new Map<string, number[]>() : undefined;
@@ -432,7 +449,7 @@ export function renderTrack(track: Track, song: Song, loop = 0, withTraces = tru
     return { n: Math.floor(u), x: u / track.steps, t, k: loop, steps: track.steps, h: harmonyAt(song, beat), bar: Math.floor(beat / BEATS_PER_BAR + 1e-9), L, beat, vars, np };
   };
   const { expression } = program;
-  const expressive = expression.bend || expression.pressure || expression.slide;
+  const expressive = !lite && (expression.bend || expression.pressure || expression.slide);
   /** sample a note's expression across its life: 16 times a step, np running 0 → 1 */
   const noteExpr = (u0: number, lenSteps: number): NoteExpr => {
     const count = Math.max(2, Math.min(256, Math.ceil(lenSteps * 16) + 1));
@@ -503,7 +520,7 @@ export function renderTrack(track: Track, song: Song, loop = 0, withTraces = tru
   }
 
   // continuous pass: n still ticks per step, but x and t flow between steps
-  const res = hasOutput ? curveRes(track) : 1;
+  const res = hasOutput && !lite ? curveRes(track) : 1;
   const curve: Curve = { res, beat: [], midi: [], velocity: [], raw: [] };
   if (glide && expression.slide) curve.slide = [];
   if (hasOutput) {

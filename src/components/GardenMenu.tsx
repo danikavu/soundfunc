@@ -5,24 +5,36 @@ import { useStore } from '../state/store';
 import { toast } from './TopBar';
 import { Icon } from './ui';
 
-/** Save the current garden (overwriting its saved copy, if it has one). ⌘S */
+/** a project's name as saved, for comparing: "Untitled" when blank, case and outer spaces ignored */
+const nameKey = (name: string) => (name.trim() || 'Untitled').toLowerCase();
+
+/**
+ * Save the current garden. ⌘S. One saved project per name: it overwrites its own saved copy, or —
+ * when it has none yet (a new track, a planted kit) — the saved project with the same name. A copy
+ * (⇧⌘S) gets the next free number ("Name 2").
+ */
 export function saveGarden(asCopy = false) {
-  const { project, currentProjectId, setCurrentProjectId, setProjectName } = useStore.getState();
-  const { saveProject, projects } = useLibrary.getState();
-  let target = asCopy ? null : currentProjectId;
-  if (target && !projects.some((p) => p.id === target)) target = null; // it was deleted
-  let p = project;
+  // what is saved is the new baseline for the planted kit's edited mark (*)
+  useStore.getState().markKitSaved();
+  const { currentProjectId, setCurrentProjectId, setProjectName } = useStore.getState();
+  const { saveProject, deleteProject, projects } = useLibrary.getState();
   if (asCopy) {
     // "Name" → "Name 2", "Name 3"…
-    const base = project.name.replace(/\s+\d+$/, '');
+    const base = useStore.getState().project.name.replace(/\s+\d+$/, '') || 'Untitled';
     let i = 2;
-    while (projects.some((x) => x.name === `${base} ${i}`)) i++;
+    while (projects.some((x) => nameKey(x.name) === nameKey(`${base} ${i}`))) i++;
     setProjectName(`${base} ${i}`);
-    p = useStore.getState().project;
   }
-  const id = saveProject(p, target);
+  const p = useStore.getState().project;
+  const key = nameKey(p.name);
+  const own = !asCopy && currentProjectId && projects.some((x) => x.id === currentProjectId) ? currentProjectId : null;
+  const named = projects.find((x) => nameKey(x.name) === key && x.id !== own);
+  const id = saveProject(p, own ?? named?.id ?? null);
+  // no other saved project keeps that name: a renamed project saved under another's takes its place,
+  // and repeats left from before (several "Untitled") go
+  for (const x of projects) if (x.id !== id && nameKey(x.name) === key) deleteProject(x.id);
   setCurrentProjectId(id);
-  toast(`Saved “${p.name}”`);
+  toast(named ? `Saved over “${named.name}”` : `Saved “${p.name || 'Untitled'}”`);
 }
 
 /** true when the open garden differs from its saved copy (or was never saved) */

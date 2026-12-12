@@ -1,5 +1,5 @@
 import { midiToFreq } from './music';
-import { audibleTracks, isDrum, patternBeats, renderTrack, songBeats, songWindows, type Note, type Project, type Track, type TrackRender } from './project';
+import { audibleTracks, isDrum, patternBeats, renderTrack, songBeats, songRenderKey, songWindows, type Note, type Project, type Track, type TrackRender } from './project';
 import { timbreHarmonics } from './timbre';
 import { cutoffHz, drumOf, synthOf, type OscWave, type SynthParams } from './synth';
 import { AudioTap, MAX_TAKE_SECONDS, Take, type Jam } from './jam';
@@ -113,7 +113,8 @@ export class AudioEngine {
   private waves = new Map<string, PeriodicWave | null>();
 
   private project: Project | null = null;
-  private renderCache = new Map<string, TrackRender>();
+  /** each channel's renders, one per loop, while the channel and what of the song its notes depend on stay the same — an edit re-renders only the channel edited */
+  private renderCache = new WeakMap<Track, { key: string; loops: Map<number, TrackRender> }>();
   private timer: number | null = null;
   private originTime = 0;
   private originBeat = 0;
@@ -304,7 +305,6 @@ export class AudioEngine {
       if (Number.isFinite(t.end) && now < t.endTime) t.endTime = this.timeAt(t.end);
     }
     this.volume = masterLevel(project.song.volume);
-    this.renderCache.clear();
     if (this.ctx) {
       const r = project.song.reverb;
       this.room.wet.gain.setTargetAtTime(r * 0.9, this.ctx.currentTime, 0.05);
@@ -480,15 +480,18 @@ export class AudioEngine {
   }
 
   private renderFor(track: Track, loop: number): TrackRender {
-    const key = `${track.id}:${loop}`;
-    let r = this.renderCache.get(key);
+    const key = songRenderKey(this.project!.song);
+    let c = this.renderCache.get(track);
+    if (!c || c.key !== key) this.renderCache.set(track, (c = { key, loops: new Map() }));
+    let r = c.loops.get(loop);
     if (!r) {
       r = renderTrack(track, this.project!.song, loop, false);
-      this.renderCache.set(key, r);
-      if (this.renderCache.size > 256) this.renderCache.delete(this.renderCache.keys().next().value!);
+      c.loops.set(loop, r);
+      if (c.loops.size > 64) c.loops.delete(c.loops.keys().next().value!);
     }
     return r;
   }
+
 
   private schedule() {
     const ctx = this.ctx;

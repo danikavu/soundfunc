@@ -517,6 +517,25 @@ export function Visualizer({ stage }: { stage?: VizStage } = {}) {
       }
       return !on;
     });
+  /** the vertical line that rides the playhead — never on a video stage; on the page it can be turned off (remembered) */
+  const [lineOn, setLineOn] = useState(() => {
+    try {
+      return localStorage.getItem('sf.playLine') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const showLine = !stage && lineOn;
+  const toggleLine = () =>
+    setLineOn((on) => {
+      try {
+        localStorage.setItem('sf.playLine', on ? '0' : '1');
+      } catch {
+        /* just not remembered */
+      }
+      dirty.current = true;
+      return !on;
+    });
   const [tip, setTip] = useState<{ x: number; y: number; text: string[] } | null>(null);
   const [backdrop, setBackdropState] = useState<BackdropStyle>(loadBackdrop);
   const backdropRef = useRef(backdrop);
@@ -1035,7 +1054,7 @@ export function Visualizer({ stage }: { stage?: VizStage } = {}) {
           roundRect(g, hov.x - 1.5, hov.y - 1.5, hov.w + 3, hov.h + 3, (hov.h + 3) / 2);
           g.stroke();
         }
-        if (playBeat !== null && visible(playBeat, playBeat)) {
+        if (showLine && playBeat !== null && visible(playBeat, playBeat)) {
           const x = bx(playBeat);
           g.strokeStyle = P.accent;
           g.globalAlpha = 0.7;
@@ -1223,14 +1242,16 @@ export function Visualizer({ stage }: { stage?: VizStage } = {}) {
           const x = sx(beat), y = sy(fnFull.raw[i]);
           live.current.playX = x;
           if (fnFull.vel[i] >= 0.01) live.current.sparks.push({ key: `${selected.id}:${Math.floor(beat / (selected.stepBeats * stretchOf(selected)))}`, x, y, color: selected.color });
-          g.strokeStyle = P.accent;
-          g.globalAlpha = 0.35;
-          g.lineWidth = 1;
-          g.beginPath();
-          g.moveTo(x, padT - 6);
-          g.lineTo(x, vBase);
-          g.stroke();
-          g.globalAlpha = 1;
+          if (showLine) {
+            g.strokeStyle = P.accent;
+            g.globalAlpha = 0.35;
+            g.lineWidth = 1;
+            g.beginPath();
+            g.moveTo(x, padT - 6);
+            g.lineTo(x, vBase);
+            g.stroke();
+            g.globalAlpha = 1;
+          }
           // the spark burns while a note of this channel sounds (a glide: while its curve does)
           const own = [...score.melodic, ...score.drums].find((it) => it.track.id === selected.id);
           const sounding = glide ? fnFull.vel[i] >= 0.01 : !!own?.notes.some((nt) => beat >= nt.beat && beat < nt.beat + Math.max(nt.duration, 0.05));
@@ -1249,7 +1270,7 @@ export function Visualizer({ stage }: { stage?: VizStage } = {}) {
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
-  }, [mode, score, fnFull, fnRange, selected, project.song, offset, drawIn]);
+  }, [mode, score, fnFull, fnRange, selected, project.song, offset, drawIn, showLine]);
 
   const hit = (e: React.MouseEvent) => {
     const r = canvasRef.current!.getBoundingClientRect();
@@ -1383,6 +1404,17 @@ export function Visualizer({ stage }: { stage?: VizStage } = {}) {
             aria-label="Draw as it plays"
           >
             <Icon name="pen" size={13} />
+          </button>
+        )}
+        {mode !== 'highway' && (
+          <button
+            className={`icon-btn ${lineOn ? 'on' : ''}`}
+            aria-pressed={lineOn}
+            onClick={toggleLine}
+            title={lineOn ? 'Playhead line shown — click to hide it' : 'Show the playhead line'}
+            aria-label="Playhead line"
+          >
+            <Icon name="playhead" size={13} />
           </button>
         )}
         <button className="icon-btn" onClick={() => zoomAt(1 / 1.6)} title="Zoom in (⌘/Ctrl + scroll, or pinch)">

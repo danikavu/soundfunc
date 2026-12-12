@@ -2137,6 +2137,14 @@ describe('MPE: tone(), slide, and the fat synths', () => {
 });
 
 describe('rhythm kit: edited or not', () => {
+  it('a saved or reloaded project keeps the kit it was planted from', () => {
+    const p = defaultProject();
+    const kit = { id: 'dusty', name: 'Dusty Fingers', print: kitPrint(p) };
+    const back = normalizeProject({ ...p, kit });
+    expect(back.kit).toEqual(kit);
+    expect(kitPrint(back)).toBe(kit.print); // loading adds nothing that reads as an edit
+    expect(normalizeProject(p).kit).toBeUndefined();
+  });
   it('the fingerprint changes with what the kit plays — not with mute, solo, lock, colour or where nodes sit', () => {
     const p = defaultProject();
     const base = kitPrint(p);
