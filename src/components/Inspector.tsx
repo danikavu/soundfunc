@@ -17,6 +17,7 @@ import { SauceFlames } from './SauceFlames';
 import { BEND_RANGES } from '../engine/midi';
 import { FormulaEditor } from './FormulaEditor';
 import { Dropdown } from './Dropdown';
+import { MAGNET_DEFAULT, pitchLockOf, pitchLockPatch, type PitchLock } from '../engine/pitchLock';
 import { MAX_STEPS, shortBeats, stepLabel } from '../engine/steps';
 
 type Tab = 'channel' | 'sound' | 'notes' | 'guide';
@@ -868,7 +869,7 @@ function ChannelTab() {
         <>
           <div className="eyebrow eyebrow-info">
             Play as
-            <Info>Glide: one voice slides continuously along f(x); velocity shapes its volume. It exports as MIDI pitch bend. Snap to scale keeps the slide on the scale’s notes; free pitch goes anywhere between them.</Info>
+            <Info>Glide: one voice slides continuously along f(x); velocity shapes its volume. It exports as MIDI pitch bend. Snap holds each scale note and jumps to the next — stairs. Magnet keeps the slide smooth but draws it to the key: it lingers on each scale note and moves quickly through the pitches between (Pull sets how strongly). Free goes anywhere between the notes.</Info>
           </div>
           <Seg<PlayMode>
             value={track.playMode}
@@ -881,15 +882,27 @@ function ChannelTab() {
           {glide && (
             <>
               <div style={{ marginTop: 8 }}>
-                <Seg<boolean>
-                  value={track.quantize}
-                  onChange={(quantize) => alike({ quantize })}
+                <Seg<PitchLock>
+                  value={pitchLockOf(track)}
+                  onChange={(v) => alike(pitchLockPatch(v, track.magnet))}
                   options={[
-                    { value: true, label: 'Snap to scale' },
-                    { value: false, label: 'Free pitch' },
+                    { value: 'snap', label: 'Snap' },
+                    { value: 'magnet', label: 'Magnet' },
+                    { value: 'free', label: 'Free' },
                   ]}
                 />
               </div>
+              {pitchLockOf(track) === 'magnet' && (
+                <Slider
+                  label="Pull"
+                  value={track.magnet}
+                  min={0.05}
+                  max={1}
+                  format={(v) => `${Math.round(v * 100)}%`}
+                  onChange={(magnet) => alike({ magnet })}
+                  reset={MAGNET_DEFAULT}
+                />
+              )}
               <Slider label="Portamento" value={track.glide} min={0} max={0.5} format={(v) => `${Math.round(v * 1000)}ms`} onChange={(g) => alike({ glide: g })} reset={TRACK_DEFAULTS.glide} />
             </>
           )}

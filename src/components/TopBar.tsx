@@ -12,6 +12,7 @@ import { openMidiFile } from './MidiImportSheet';
 import { Icon, Seg, Stepper, TextField, download, fileSafe, isProject } from './ui';
 import { JamRecorder } from './JamRecorder';
 import { clock } from '../engine/jam';
+import { pitchLockOf, pitchLockPatch, type PitchLock } from '../engine/pitchLock';
 import { JAM_FILES, exportJam, useJam } from '../state/jam';
 
 export function toast(msg: string) {
@@ -274,8 +275,8 @@ function AllChannels() {
   const patchMelodic = useStore((s) => s.patchMelodic);
   const melodic = tracks.filter((t) => !isDrum(t.waveform));
   const allGlide = melodic.length > 0 && melodic.every((t) => t.playMode === 'glide');
-  const allSnap = melodic.length > 0 && melodic.every((t) => t.quantize);
-  const allFree = melodic.length > 0 && melodic.every((t) => !t.quantize);
+  const locks = new Set(melodic.map(pitchLockOf));
+  const lock: PitchLock | 'mixed' = melodic.length > 0 && locks.size === 1 ? [...locks][0] : 'mixed';
   const none = melodic.length === 0;
   return (
     <div className="field-inline">
@@ -294,15 +295,18 @@ function AllChannels() {
           Glide
         </button>
         {/* both lit only when every glide agrees — a mix of the two shows neither */}
-        <Seg<'snap' | 'free' | 'mixed'>
-          value={allSnap ? 'snap' : allFree ? 'free' : 'mixed'}
+        <Seg<PitchLock | 'mixed'>
+          value={lock}
           onChange={(v) => {
             if (v === 'mixed') return;
-            patchMelodic({ quantize: v === 'snap' });
-            toast(`${v === 'snap' ? 'Every glide snaps to the scale' : 'Every glide is free pitch — between the notes'} — ⌘Z to undo`);
+            patchMelodic(pitchLockPatch(v));
+            toast(
+              `${v === 'snap' ? 'Every glide snaps to the scale' : v === 'magnet' ? 'Every glide is drawn to the scale — smooth, lingering on its notes' : 'Every glide is free pitch — between the notes'} — ⌘Z to undo`,
+            );
           }}
           options={[
             { value: 'snap', label: 'Snap' },
+            { value: 'magnet', label: 'Magnet' },
             { value: 'free', label: 'Free pitch' },
           ]}
         />
