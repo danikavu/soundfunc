@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from 'react';
+import { useEffect, useRef, useState, type InputHTMLAttributes, type ReactElement, type ReactNode, type TextareaHTMLAttributes } from 'react';
 import type { Project, Song, Track, TrackRender } from '../engine/project';
-import { renderTrack } from '../engine/project';
+import { renderTrack, songRenderKey } from '../engine/project';
 
 // ---------- icons: dot-matrix, on the same kind of grid as the Doto type around them ----------
 
@@ -370,14 +370,22 @@ function iconDots(name: string): [number, number][] {
   return dots;
 }
 
+/** each icon's dots drawn once: the same element every time, so React skips it on a re-render (the app has hundreds of them) */
+const iconCache = new Map<string, ReactElement>();
 export function Icon({ name, size = 16 }: { name: keyof typeof art | string; size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox={`0 0 ${DOTS} ${DOTS}`} fill="currentColor" aria-hidden>
-      {iconDots(name).map(([x, y]) => (
-        <circle key={`${x}.${y}`} cx={x + 0.5} cy={y + 0.5} r={0.42} />
-      ))}
-    </svg>
-  );
+  const key = `${name}|${size}`;
+  let el = iconCache.get(key);
+  if (!el) {
+    el = (
+      <svg width={size} height={size} viewBox={`0 0 ${DOTS} ${DOTS}`} fill="currentColor" aria-hidden>
+        {iconDots(name).map(([x, y]) => (
+          <circle key={`${x}.${y}`} cx={x + 0.5} cy={y + 0.5} r={0.42} />
+        ))}
+      </svg>
+    );
+    iconCache.set(key, el);
+  }
+  return el;
 }
 
 /** The ensō — a single brush circle, left open. */
@@ -444,13 +452,15 @@ export function Seg<T extends string | number | boolean>(props: {
 
 // ---------- render cache: one render per (track, song) object pair ----------
 
-const cache = new WeakMap<Track, { song: Song; render: TrackRender }>();
+const cache = new WeakMap<Track, { key: string; render: TrackRender }>();
 
+/** a channel's render, kept until the channel changes or what of the song its notes depend on does (not tempo, volume…) */
 export function getRender(track: Track, song: Song): TrackRender {
+  const key = songRenderKey(song);
   const hit = cache.get(track);
-  if (hit && hit.song === song) return hit.render;
+  if (hit && hit.key === key) return hit.render;
   const render = renderTrack(track, song, 0, true);
-  cache.set(track, { song, render });
+  cache.set(track, { key, render });
   return render;
 }
 

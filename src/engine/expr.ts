@@ -533,7 +533,72 @@ export function parse(src: string, allowedVars?: readonly string[]): { ast: Ast;
 
 // ---------- syntax tree → closures ----------
 
+/**
+ * A formula compiled to one JavaScript function: the browser's JIT runs it many times faster than a
+ * tree of closures (renders evaluate every formula thousands of times). Nothing from the source is
+ * pasted into the code but numbers' indices and quoted names: values, constants and functions come in
+ * through arrays. Exactly the closures' semantics, operator for operator; null if the page forbids it.
+ */
+let codegenOk = true;
+function compileJs(ast: Ast): Compiled | null {
+  if (!codegenOk) return null;
+  const fns: ((...a: number[]) => number)[] = [];
+  const nums: number[] = [];
+  const num = (v: number) => {
+    nums.push(v);
+    return `N[${nums.length - 1}]`;
+  };
+  const gen = (a: Ast): string => {
+    switch (a.k) {
+      case 'num':
+        return num(a.v);
+      case 'const':
+        return num(CONSTANTS[a.name]);
+      case 'var':
+        return `(s[${JSON.stringify(a.name)}] ?? 0)`;
+      case 'neg':
+        return `(-${gen(a.a)})`;
+      case 'not':
+        return `(+!${gen(a.a)})`;
+      case 'cond':
+        return `(${gen(a.c)} ? ${gen(a.a)} : ${gen(a.b)})`;
+      case 'bin': {
+        const x = gen(a.a), y = gen(a.b);
+        switch (a.op) {
+          case '+': case '-': case '*': case '/': return `(${x} ${a.op} ${y})`;
+          case '%': return `M(${x}, ${y})`;
+          case '^': return `P(${x}, ${y})`;
+          case '<': case '>': case '<=': case '>=': return `(+(${x} ${a.op} ${y}))`;
+          case '==': return `(+(${x} === ${y}))`;
+          case '!=': return `(+(${x} !== ${y}))`;
+          case '&&': return `(${x} && ${y} ? 1 : 0)`;
+          case '||': return `(${x} || ${y} ? 1 : 0)`;
+        }
+        throw new Error('unreachable');
+      }
+      case 'call':
+        fns.push(FUNCTIONS[a.fn].fn);
+        return `F[${fns.length - 1}](${a.args.map(gen).join(', ')})`;
+    }
+  };
+  try {
+    const body = gen(ast);
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval
+    return new Function('F', 'N', 'M', 'P', `"use strict"; return function (s) { return ${body}; };`)(fns, nums, mod, Math.pow) as Compiled;
+  } catch (e) {
+    // a Content-Security-Policy without unsafe-eval (never try again), or a formula too deep to nest: the closures still work
+    if (e instanceof EvalError) codegenOk = false;
+    return null;
+  }
+}
+
 export function compileAst(ast: Ast): Compiled {
+  return compileJs(ast) ?? compileClosures(ast);
+}
+
+/** the same formula as a tree of closures — the fallback, and the reference the fast one is tested against */
+export function compileClosures(ast: Ast): Compiled {
+  const compileAst = compileClosures;
   switch (ast.k) {
     case 'num': {
       const v = ast.v;

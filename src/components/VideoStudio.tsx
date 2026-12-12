@@ -295,8 +295,16 @@ function setMath(blocks: { track: Track; tex: string[][] }[], box: Box, font: nu
   }
 }
 
-/** a channel's formulas as SoundFunc writes them */
-const channelLines = (track: Track, pitchOnly: boolean): { port: string; text: string }[] => channelOutputs(track, pitchOnly).map((o) => ({ port: o.port, text: toSource(o.ast) }));
+/** a channel's formulas as SoundFunc writes them — worked out again only when its nodes change */
+const linesMemo = new WeakMap<Track['graph'], Map<string, { port: string; text: string }[]>>();
+const channelLines = (track: Track, pitchOnly: boolean): { port: string; text: string }[] => {
+  let byMode = linesMemo.get(track.graph);
+  if (!byMode) linesMemo.set(track.graph, (byMode = new Map()));
+  const key = `${pitchOnly}|${track.waveform}|${track.playMode}`;
+  let lines = byMode.get(key);
+  if (!lines) byMode.set(key, (lines = channelOutputs(track, pitchOnly).map((o) => ({ port: o.port, text: toSource(o.ast) }))));
+  return lines;
+};
 
 /** channels' formulas laid out to fit the functions box: as many lines each as there is room for */
 function fitFunctions(tracks: Track[], L: { fns: Box | null; font: number }, pitchOnly: boolean) {
@@ -327,8 +335,20 @@ function fitFunctions(tracks: Track[], L: { fns: Box | null; font: number }, pit
   return null;
 }
 
-/** break text into lines no wider than `max`, at spaces where it can, anywhere where it must */
+/** wrapped lines already measured, by font, width and text: an edit re-measures only the formulas it changed */
+const wrapMemo = new Map<string, string[]>();
 function wrapText(g: CanvasRenderingContext2D, text: string, max: number): string[] {
+  const key = `${g.font}|${max}|${text}`;
+  let hit = wrapMemo.get(key);
+  if (!hit) {
+    if (wrapMemo.size > 4000) wrapMemo.clear();
+    wrapMemo.set(key, (hit = wrapLines(g, text, max)));
+  }
+  return hit;
+}
+
+/** break text into lines no wider than `max`, at spaces where it can, anywhere where it must */
+function wrapLines(g: CanvasRenderingContext2D, text: string, max: number): string[] {
   const out: string[] = [];
   let line = '';
   for (const word of text.split(/(?<=[ ,])/)) {
@@ -552,23 +572,24 @@ export function VideoStudio() {
   useEffect(() => {
     if (open && mathView === 'latex') preloadMath();
   }, [open, mathView]);
-  const texBlocks = useMemo(() => (mathView === 'latex' ? tracks.map((t) => ({ track: t, tex: channelTex(t, pitchOnly) })).filter((x) => x.tex.length) : []), [mathView, tracks, pitchOnly]);
+  const texBlocks = useMemo(() => (open && mathView === 'latex' ? tracks.map((t) => ({ track: t, tex: channelTex(t, pitchOnly) })).filter((x) => x.tex.length) : []), [open, mathView, tracks, pitchOnly]);
 
   // the title is the project's name until it is changed here; renaming or opening a project sets it again
   const projectId = useStore((st) => st.currentProjectId);
   useEffect(() => setTitle(project.name), [project.name, projectId]);
 
   // each channel's formulas, laid out to fit the functions box: as many lines each as there is room for
-  const fnLayout = useMemo(() => fitFunctions(tracks, L, pitchOnly), [L, tracks, pitchOnly]);
+  // (none while the studio is closed: it stays mounted, and this would run on every edit)
+  const fnLayout = useMemo(() => (open ? fitFunctions(tracks, L, pitchOnly) : null), [open, L, tracks, pitchOnly]);
   /** one at a time: each step of the build-up laid out alone, with the whole box to itself */
   const [fnSpot, setFnSpot] = useState(false);
   const spotOn = fnSpot && !!L.fns && build !== 'off' && order.length > 0;
-  const spotLayouts = useMemo(() => new Map(units.map((u) => [u.id, fitFunctions(u.tracks, L, pitchOnly)])), [units, L, pitchOnly]);
+  const spotLayouts = useMemo(() => new Map(open && spotOn ? units.map((u) => [u.id, fitFunctions(u.tracks, L, pitchOnly)]) : []), [open, spotOn, units, L, pitchOnly]);
   // a change to the frame is seen at once: a finished clip gives way to the live frame (it is kept)
   useEffect(() => setPhase((ph) => (ph === 'done' ? 'idle' : ph)), [title, format, view, showFns, mathView, pitchOnly, fnSpot]);
 
   // which channels sound right now, from the first pass of each (as the Score shows it)
-  const renders = useMemo(() => tracks.map((t) => ({ track: t, r: getRender(t, project.song), len: patternBeats(t) })), [tracks, project.song]);
+  const renders = useMemo(() => (open ? tracks.map((t) => ({ track: t, r: getRender(t, project.song), len: patternBeats(t) })) : []), [open, tracks, project.song]);
   const sounding = (pos: number | null): Set<string> => {
     const out = new Set<string>();
     if (pos === null) return out;

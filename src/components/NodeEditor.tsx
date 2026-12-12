@@ -127,9 +127,13 @@ function Palette({ state, hasOutput, onPick, onClose }: { state: PaletteState; h
 }
 
 /** The randomizer: one button, one dial from safe (harmonious) to wild (experimental). */
-export function runMutate(scope: 'track' | 'garden') {
+let inFlight = 0;
+export async function runMutate(scope: 'track' | 'garden') {
+  // one running and one waiting is enough: holding R doesn't stack up a queue that plays out long after
+  if (inFlight >= 2) return;
   const { mutate, chaos } = useStore.getState();
-  const r = mutate(scope);
+  inFlight++;
+  const r = await mutate(scope).finally(() => inFlight--);
   const mood = chaos < 0.35 ? 'harmonious' : chaos < 0.7 ? 'adventurous' : 'experimental';
   const skipped = scope === 'garden' && r.locked ? ` (${r.locked} locked left alone)` : '';
   toast(
@@ -149,7 +153,7 @@ function Mutator() {
   const [scope, setScope] = useState<'track' | 'garden'>('track');
   return (
     <div className="mutator">
-      <button className="btn" onClick={() => runMutate(scope)} title="Mutate parameters & formulas, keep the most musical of many candidates (R)">
+      <button className="btn" onClick={() => void runMutate(scope)} title="Mutate parameters & formulas, keep the most musical of many candidates (R)">
         <Icon name="dice" size={14} /> Mutate
       </button>
       <label className="chaos" title="How far the randomizer may wander">

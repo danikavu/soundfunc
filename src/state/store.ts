@@ -7,7 +7,8 @@ import type { EditResult } from '../engine/graphEdit';
 import { applyGrid, gridOf, type Grid } from '../engine/steps';
 import type { SavedFunction } from './library';
 import { defaultProject, KITS, pickColor, PRESETS, trackFromPreset, trackFromTemplate, uid, type Kit } from '../engine/presets';
-import { mutateHarmony, mutateOneNode, mutateTrack } from '../engine/mutate';
+import { mutateHarmony } from '../engine/mutate';
+import { runJobs } from '../engine/mutatePool';
 import { blockFromSelection, deleteInputPath, insertBlock, lockedPathsBlock, pasteLockedPaths, type Block } from '../engine/graphEdit';
 import { formulaNames, isDrum, kitPrint, normalizeProject, songGridLength, tidyGroups, type Group, type Project, type Slider, type Song, type Track } from '../engine/project';
 import { CONSTANTS, FUNCTIONS, renameVariable } from '../engine/expr';
@@ -126,7 +127,8 @@ interface State {
   /** paste copied locked inputs into a track's Note Out, replacing what fed them; returns a toast */
   pasteLocks: (trackId: string) => string;
   /** mutate one node by the randomizer dial; false if nothing changed */
-  mutateNode: (trackId: string, nodeId: string) => boolean;
+  /** resolves true when the node changed (worked out off the main thread) */
+  mutateNode: (trackId: string, nodeId: string) => Promise<boolean>;
   removeTrack: (id: string) => void;
   /** give every track the same step length (one undo step) */
   setStepBeatsAll: (stepBeats: number) => void;
@@ -150,7 +152,7 @@ interface State {
   setPlaying: (on: boolean) => void;
   setChaos: (chaos: number) => void;
   /** mutate the selected track (or tracks), or every track plus the harmony; one undo step */
-  mutate: (scope: 'track' | 'garden') => { tracks: number; tried: number; locked: number };
+  mutate: (scope: 'track' | 'garden') => Promise<{ tracks: number; tried: number; locked: number }>;
   checkpoint: () => void;
   undo: () => void;
   redo: () => void;
@@ -158,6 +160,14 @@ interface State {
 
 /** Mutate's Safe ↔ Wild, where it starts (and where a double-click puts it back) */
 export const DEFAULT_CHAOS = 0.3;
+
+/** mutations run one after another, each from the project as the one before left it (holding R stacks them up) */
+let mutating: Promise<unknown> = Promise.resolve();
+function queued<T>(job: () => Promise<T>): Promise<T> {
+  const run = mutating.then(job, job);
+  mutating = run.catch(() => undefined);
+  return run;
+}
 
 export const useStore = create<State>()(
   persist(
@@ -460,16 +470,18 @@ export const useStore = create<State>()(
           if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('sf-fit'));
           return `Pasted the locked ${clip.locks.join(', ')} into ${t.name}${r.ids.length ? ` · ${r.ids.length} node${r.ids.length > 1 ? 's' : ''}` : ''}${missing.length ? ' · with their sliders' : ''} — ⌘Z to undo`;
         },
-        mutateNode: (trackId, nodeId) => {
-          const { project, chaos } = get();
-          const t = project.tracks.find((x) => x.id === trackId);
-          if (!t || t.locked) return false;
-          const seed = (Date.now() ^ Math.floor(Math.random() * 1e9)) >>> 0;
-          const r = mutateOneNode(t, project.song, nodeId, chaos, seed);
-          if (r.track === t) return false;
-          commit(mapTrack(trackId, () => r.track));
-          return true;
-        },
+        mutateNode: (trackId, nodeId) =>
+          queued(async () => {
+            const { project, chaos } = get();
+            const t = project.tracks.find((x) => x.id === trackId);
+            if (!t || t.locked) return false;
+            const seed = (Date.now() ^ Math.floor(Math.random() * 1e9)) >>> 0;
+            const [r] = await runJobs([{ kind: 'node', track: t, song: project.song, nodeId, chaos, seed }]);
+            // edited while it was worked out: the edit stands
+            if (!r.track || get().project.tracks.find((x) => x.id === trackId) !== t) return false;
+            commit(mapTrack(trackId, () => r.track!));
+            return true;
+          }),
         duplicateTrack: (id) => {
           const src = get().project.tracks.find((t) => t.id === id);
           if (!src) return;
@@ -571,27 +583,37 @@ export const useStore = create<State>()(
         resetProject: () => get().loadProject(defaultProject()),
         setPlaying: (playing) => set({ playing }),
         setChaos: (chaos) => set({ chaos }),
-        mutate: (scope) => {
-          const { project, chaos } = get();
-          const seed = (Date.now() ^ Math.floor(Math.random() * 1e9)) >>> 0;
-          const targets = pickedIds(get());
-          let song = project.song;
-          if (scope === 'garden' && chaos > 0.15 && !song.harmonyLocked) song = { ...song, harmony: mutateHarmony(song.harmony, chaos, seed) };
-          let tried = 0, changed = 0, locked = 0;
-          const tracks = project.tracks.map((t, i) => {
-            if (scope === 'track' && !targets.includes(t.id)) return t;
-            if (t.locked) {
-              locked++;
-              return t;
-            }
-            const r = mutateTrack(t, song, chaos, seed + i * 7919);
-            tried += r.tried;
-            if (r.track !== t) changed++;
-            return r.track;
-          });
-          commit((p) => ({ ...p, song, tracks }));
-          return { tracks: changed, tried, locked };
-        },
+        mutate: (scope) =>
+          queued(async () => {
+            const { project, chaos } = get();
+            const seed = (Date.now() ^ Math.floor(Math.random() * 1e9)) >>> 0;
+            const targets = pickedIds(get());
+            let song = project.song;
+            if (scope === 'garden' && chaos > 0.15 && !song.harmonyLocked) song = { ...song, harmony: mutateHarmony(song.harmony, chaos, seed) };
+            let locked = 0;
+            const picked = project.tracks.filter((t) => {
+              if (scope === 'track' && !targets.includes(t.id)) return false;
+              if (t.locked) locked++;
+              return !t.locked;
+            });
+            // each channel's candidates are tried in a worker, several channels at once; the page stays live meanwhile
+            const results = await runJobs(picked.map((t) => ({ kind: 'track', track: t, song, chaos, seed: seed + project.tracks.indexOf(t) * 7919 })));
+            const found = new Map(picked.map((t, i) => [t.id, { from: t, to: results[i].track }]));
+            const tried = results.reduce((n, r) => n + r.tried, 0);
+            let changed = 0;
+            // a channel edited while its mutation was worked out keeps the edit; so does a harmony changed meanwhile
+            commit((p) => ({
+              ...p,
+              song: p.song.harmony === project.song.harmony ? { ...p.song, harmony: song.harmony } : p.song,
+              tracks: p.tracks.map((t) => {
+                const f = found.get(t.id);
+                if (!f?.to || f.from !== t) return t;
+                changed++;
+                return f.to;
+              }),
+            }));
+            return { tracks: changed, tried, locked };
+          }),
         toggleTheme: () => set((s) => ({ theme: s.theme === 'light' ? 'dark' : 'light' })),
         /** snapshot before a continuous edit (typing, dragging) so it undoes as one step */
         // nothing changed since the last checkpoint (a double-click's second press…): one undo step is enough

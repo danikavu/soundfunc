@@ -22,7 +22,7 @@ npm run build
 
 ```
 src/engine/   framework-free core (unit-tested)
-  expr.ts       safe expression parser → closures, math/music function library
+  expr.ts       safe expression parser → one compiled JS function per formula (closures as fallback), math/music function library
   graph.ts      node definitions + graph compiler (topological, cycle-safe)
   music.ts      scales (incl. Hirajōshi, In Sen, Iwato, Yo), degree/semitone mapping
   project.ts    tracks, songs, note generation
@@ -30,6 +30,7 @@ src/engine/   framework-free core (unit-tested)
   midi.ts       Standard MIDI File writer (notes, GM drums, pitch-bend glides) + CSV export
   timbre.ts     formula → one-cycle waveform → Fourier harmonics
   mutate.ts     the randomizer: role-aware parameter & formula mutation + musical fitness
+  mutatePool.ts runs Mutate in Web Workers (mutate.worker.ts), a channel per worker, so the page never waits
   symbolic.ts   graph → closed-form expression → LaTeX / SoundFunc / JavaScript / Python
   importMath.ts LaTeX / Desmos / plain math → SoundFunc expression (piecewise → velocity gate)
   graphEdit.ts  explode, collapse, blocks, audition — pure graph transforms

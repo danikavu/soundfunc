@@ -362,7 +362,7 @@ export const FuncNode = memo(function FuncNode({ id, type, data }: NodeProps) {
               btn.classList.remove('rolled');
               void btn.offsetWidth; // restart the roll
               btn.classList.add('rolled');
-              if (!mutateNode(ctx.trackId, id)) toast('No change found for this node — try again, or turn the dial up');
+              void mutateNode(ctx.trackId, id).then((ok) => ok || toast('No change found for this node — try again, or turn the dial up'));
             }}
           >
             <Icon name="dice" size={12} />

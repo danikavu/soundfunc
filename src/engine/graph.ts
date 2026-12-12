@@ -654,38 +654,61 @@ export function compileGraph(graph: Graph, sliders: readonly string[] = []): Gra
   }
 
   const outputNode = steps.find((s) => s.def.type === 'output');
-  const values = new Map<string, number[]>();
   const wiredIn = (port: string) => !!outputNode && (incoming.get(outputNode.node.id) ?? []).some((e) => e.targetHandle === port);
+
+  // run thousands of times a render: everything that can be worked out once is, here — each source as the
+  // index of its step (steps come in order, so it has always run first), each unwired input's default
+  const at = new Map(steps.map((s, i) => [s.node.id, i]));
+  const plan = steps.map((s, j) => ({
+    s,
+    // what each input reads: [step index, output] when wired, else its default — a number or a function of the clock
+    // −1: unwired, the default; −2: wired to what gives nothing this run (a cycle, an unknown node) → 0
+    srcStep: s.sources.map((src) => (!src ? -1 : (at.get(src.node) ?? j) < j ? at.get(src.node)! : -2)),
+    srcIdx: s.sources.map((src) => src?.idx ?? 0),
+    fixed: s.def.inputs.map((inp) => (typeof inp.fallback === 'function' ? 0 : inp.fallback ?? 0)),
+    computed: s.def.inputs.map((inp) => (typeof inp.fallback === 'function' ? inp.fallback : null)),
+    ins: new Array<number>(s.def.inputs.length).fill(0),
+    zeros: s.def.outputs.map(() => 0),
+    output: s.def.type === 'output',
+  }));
+  const values: number[][] = new Array(steps.length);
+  const outAt = outputNode ? steps.indexOf(outputNode) : -1;
 
   return {
     errors,
     expression: { bend: wiredIn('bend'), pressure: wiredIn('pressure'), slide: wiredIn('slide') },
     run(ctx, trace) {
-      values.clear();
-      for (const s of steps) {
-        const ins = s.def.inputs.map((inp, i) => {
-          const src = s.sources[i];
-          if (src) return values.get(src.node)?.[src.idx] ?? 0;
-          const fb = inp.fallback;
-          return typeof fb === 'function' ? fb(ctx, s.node.data) : fb ?? 0;
-        });
+      for (let j = 0; j < plan.length; j++) {
+        const p = plan[j];
+        // a node's inputs are read into its own array (eval reads them before returning, never keeps them)
+        const ins = p.ins;
+        for (let i = 0; i < ins.length; i++) {
+          const from = p.srcStep[i];
+          if (from >= 0) ins[i] = values[from][p.srcIdx[i]] ?? 0;
+          else if (from === -2) ins[i] = 0;
+          else {
+            const fb = p.computed[i];
+            ins[i] = fb ? fb(ctx, p.s.node.data) : p.fixed[i];
+          }
+        }
         let out: number[];
         try {
-          out = s.eval(ins, ctx).map((v) => (Number.isFinite(v) ? v : 0));
+          out = p.s.eval(ins, ctx);
+          for (let i = 0; i < out.length; i++) if (!Number.isFinite(out[i])) out = out.map((v) => (Number.isFinite(v) ? v : 0));
         } catch {
-          out = s.def.outputs.map(() => 0);
+          out = p.zeros;
         }
-        values.set(s.node.id, out);
+        values[j] = out;
         if (trace) {
           // output node traces its inputs; others trace their first output
-          const v = s.def.type === 'output' ? ins[0] : out[0];
-          let arr = trace.get(s.node.id);
-          if (!arr) trace.set(s.node.id, (arr = []));
+          const v = p.output ? ins[0] : out[0];
+          let arr = trace.get(p.s.node.id);
+          if (!arr) trace.set(p.s.node.id, (arr = []));
           arr.push(v);
         }
       }
-      if (!outputNode) return null;
-      const o = values.get(outputNode.node.id)!;
+      if (outAt < 0) return null;
+      const o = values[outAt];
       return { pitch: o[0], velocity: o[1], length: o[2], shift: o[3], ratchet: o[4], chord: o[5], stack: o[6], inversion: o[7], strum: o[8], bend: o[9], pressure: o[10], slide: o[11] };
     },
   };
