@@ -2025,3 +2025,89 @@ body,
 .midi-roles .midi-adopt + .midi-adopt {
   margin-left: var(--sp-3);
 }
+
+/* rhythm kits: ☆ and × for the planted kit, just above the ‹ name › bar */
+.kit-quick {
+  display: flex;
+  justify-content: space-between;
+  margin: var(--sp-4) calc(-1 * var(--sp-2)) -2px;
+  width: calc(100% + 12px);
+}
+.kit-quick + .kit-bar {
+  margin-top: 4px;
+}
+.app .kit-quick .icon-btn {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  font: 400 15px/1 var(--sans);
+}
+.kit-star {
+  color: var(--ink-3);
+}
+.app .kit-star.on,
+.kit-fav-mark {
+  color: var(--accent);
+}
+.kit-fav-mark {
+  margin-left: 5px;
+  font-size: 0.8em;
+}
+.kit-list .kit-row-actions .kit-star {
+  font: 400 13px/1 var(--sans);
+}
+/* the list's own tools: sort, clear the non-favourites, show hidden */
+.kit-list-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 2px var(--sp-2);
+  border-bottom: 1px solid var(--line-soft);
+  margin-bottom: var(--sp-1);
+}
+.kit-sort {
+  display: flex;
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.kit-sort button {
+  border: 0;
+  background: none;
+  color: var(--ink-2);
+  font: 500 var(--fs-xs)/1 var(--mono);
+  padding: 6px 4px;
+  cursor: pointer;
+  flex: 1;
+  white-space: nowrap;
+}
+.kit-sort button.on {
+  background: var(--key-on);
+  color: var(--key-on-ink);
+}
+.kit-list-tools .btn.small {
+  flex: 1;
+  justify-content: center;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  padding: 3px 6px;
+}
+/* a toast with something to click */
+.toast.has-action {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.toast-action {
+  background: none;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  color: inherit;
+  font: inherit;
+  padding: 2px 8px;
+  cursor: pointer;
+}

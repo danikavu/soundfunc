@@ -15,23 +15,43 @@ import { clock } from '../engine/jam';
 import { pitchLockOf, pitchLockPatch, type PitchLock } from '../engine/pitchLock';
 import { JAM_FILES, exportJam, useJam } from '../state/jam';
 
-export function toast(msg: string) {
-  window.dispatchEvent(new CustomEvent('sf-toast', { detail: msg }));
+/** a message at the bottom of the screen — with an action (Undo…) it stays a little longer and can be clicked */
+export function toast(msg: string, action?: { label: string; run: () => void }) {
+  window.dispatchEvent(new CustomEvent('sf-toast', { detail: action ? { msg, action } : msg }));
 }
 
+type ToastAction = { label: string; run: () => void };
 function Toast() {
-  const [msg, setMsg] = useState<string | null>(null);
+  const [msg, setMsg] = useState<{ msg: string; action?: ToastAction } | null>(null);
   useEffect(() => {
     let t: number;
     const on = (e: Event) => {
-      setMsg((e as CustomEvent<string>).detail);
+      const d = (e as CustomEvent<string | { msg: string; action: ToastAction }>).detail;
+      const next: { msg: string; action?: ToastAction } = typeof d === 'string' ? { msg: d } : d;
+      setMsg(next);
       clearTimeout(t);
-      t = window.setTimeout(() => setMsg(null), 2400);
+      t = window.setTimeout(() => setMsg(null), next.action ? 6000 : 2400);
     };
     window.addEventListener('sf-toast', on);
     return () => window.removeEventListener('sf-toast', on);
   }, []);
-  return msg ? <div className="toast">{msg}</div> : null;
+  if (!msg) return null;
+  return (
+    <div className={`toast ${msg.action ? 'has-action' : ''}`}>
+      {msg.msg}
+      {msg.action && (
+        <button
+          className="toast-action"
+          onClick={() => {
+            msg.action!.run();
+            setMsg(null);
+          }}
+        >
+          {msg.action.label}
+        </button>
+      )}
+    </div>
+  );
 }
 
 /**

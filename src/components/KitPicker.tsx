@@ -20,14 +20,34 @@ export function KitPicker() {
   const pop = useRef<HTMLDivElement>(null);
   const { addKit, addKitTracks } = useStore();
   const bpm = useStore((s) => s.project.song.bpm);
-  const { kits: mine, saveKit, deleteKit, importKits } = useLibrary();
+  const { kits: mine, saveKit, importKits, favKits, hiddenKits, kitSort, toggleFavKit, removeKit, removeUnstarredKits, showHiddenKits, setKitSort } = useLibrary();
   const [naming, setNaming] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  // your own kits first, then the built-in ones
-  const allKits = [...mine.map(asKit), ...KITS];
-  const kit = allKits.find((k) => k.id === kitId) ?? KITS[0];
+  const fav = useMemo(() => new Set(favKits), [favKits]);
+  // your own kits first — the newest added at the top — then the built-in ones still in the list
+  const newestFirst = useMemo(() => mine.map((k, i) => ({ k, i })).sort((a, b) => (b.k.savedAt ?? 0) - (a.k.savedAt ?? 0) || b.i - a.i).map(({ k }) => asKit(k)), [mine]);
+  const allKits = [...newestFirst, ...KITS.filter((k) => !hiddenKits.includes(k.id))];
+  const kit = allKits.find((k) => k.id === kitId) ?? allKits[0] ?? KITS[0];
+  // the list's sections, in order — starred kits first in their own when sorted by favourites
+  const byFav = kitSort === 'favorites';
+  const sections: { key: string; label: string; kits: typeof allKits }[] = [
+    ...(byFav ? [{ key: 'fav', label: '★ Favourites', kits: allKits.filter((k) => fav.has(k.id)) }] : []),
+    ...(Object.keys(KIT_GROUPS) as KitGroup[]).map((g) => ({ key: g, label: KIT_GROUPS[g], kits: allKits.filter((k) => kitGroupOf(k) === g && !(byFav && fav.has(k.id))) })),
+  ];
   // the order the list shows them in — what ‹ › flip through
-  const ordered = (Object.keys(KIT_GROUPS) as KitGroup[]).flatMap((g) => allKits.filter((k) => kitGroupOf(k) === g));
+  const ordered = sections.flatMap((s) => s.kits);
+  /** take a kit out of the list (yours deleted, a built-in one hidden), with Undo */
+  const remove = (k: { id: string; name: string }) => {
+    const before = useLibrary.getState();
+    const back = { kits: before.kits, hiddenKits: before.hiddenKits, favKits: before.favKits };
+    removeKit(k.id);
+    if (kitId === k.id) setKitId(ordered.find((x) => x.id !== k.id)?.id ?? KITS[0].id);
+    toast(`${k.id.startsWith('mine:') ? 'Deleted' : 'Removed'} the kit “${k.name}”`, { label: 'Undo', run: () => useLibrary.setState(back) });
+  };
+  const star = (k: { id: string; name: string }) => {
+    toggleFavKit(k.id);
+    toast(fav.has(k.id) ? `“${k.name}” is no longer a favourite` : `★ “${k.name}” is a favourite`);
+  };
   // the kit this track was planted from, and whether it has been changed since
   const planted = useStore((s) => s.project.kit);
   const tracks = useStore((s) => s.project.tracks);
@@ -66,6 +86,7 @@ export function KitPicker() {
   // one kit in the list, with export (and delete, for your own) on hover
   const kitRow = (k: (typeof allKits)[number]) => {
     const own = k.id.startsWith('mine:') ? mine.find((m) => `mine:${m.id}` === k.id) : undefined;
+    const starred = fav.has(k.id);
     return (
       <li key={k.id} className="kit-row">
         <button
@@ -80,6 +101,11 @@ export function KitPicker() {
             {planted?.id === k.id && <span className="kit-planted-dot" title={edited ? 'Planted — edited' : 'Planted'} aria-label="planted" />}
             {k.name}
             {planted?.id === k.id && edited && <span className="kit-edited">*</span>}
+            {starred && (
+              <span className="kit-fav-mark" aria-label="favourite">
+                ★
+              </span>
+            )}
           </span>
           <small>
             {k.song?.bpm ? `${k.song.bpm} bpm · ` : ''}
@@ -87,23 +113,15 @@ export function KitPicker() {
           </small>
         </button>
         <span className="kit-row-actions">
+          <button className={`icon-btn kit-star ${starred ? 'on' : ''}`} onClick={() => star(k)} title={starred ? 'Unstar' : 'Star as a favourite'} aria-label={`${starred ? 'Unstar' : 'Star'} ${k.name}`} aria-pressed={starred}>
+            {starred ? '★' : '☆'}
+          </button>
           <button className="icon-btn" onClick={() => exportKits([own ?? savedKitOf(k)], `${fileSafe(k.name)}.soundfunc-kit.json`)} title={`Export “${k.name}” as a kit file — import it under My kits anywhere`} aria-label={`Export ${k.name}`}>
             <Icon name="download" size={12} />
           </button>
-          {own && (
-            <button
-              className="icon-btn"
-              onClick={() => {
-                deleteKit(own.id);
-                toast(`Deleted the kit “${own.name}”`);
-                if (kitId === k.id) setKitId(KITS[0].id);
-              }}
-              title={`Delete “${own.name}”`}
-              aria-label={`Delete ${own.name}`}
-            >
-              <Icon name="close" size={12} />
-            </button>
-          )}
+          <button className="icon-btn" onClick={() => remove(k)} title={own ? `Delete “${k.name}”` : `Remove “${k.name}” from the list (Show hidden brings it back)`} aria-label={`Delete ${k.name}`}>
+            <Icon name="close" size={12} />
+          </button>
         </span>
       </li>
     );
@@ -122,7 +140,8 @@ export function KitPicker() {
 
   useEffect(() => {
     if (!open) return;
-    const close = (e: MouseEvent) => !pop.current?.contains(e.target as Node) && !btn.current?.contains(e.target as Node) && setOpen(false);
+    // a click on the toast (its Undo) leaves the list open
+    const close = (e: MouseEvent) => !pop.current?.contains(e.target as Node) && !btn.current?.contains(e.target as Node) && !(e.target as Element).closest?.('.toast') && setOpen(false);
     const esc = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
     window.addEventListener('mousedown', close);
     window.addEventListener('keydown', esc);
@@ -134,8 +153,20 @@ export function KitPicker() {
 
   const tempoNote = adopt && kit.song?.bpm && kit.song.bpm !== bpm ? ` · tempo → ${kit.song.bpm}` : '';
 
+  // the planted kit as the list knows it (gone once deleted — the track keeps it)
+  const plantedKit = planted ? allKits.find((k) => k.id === planted.id) : undefined;
   return (
     <>
+      {plantedKit && (
+        <div className="kit-quick">
+          <button className={`icon-btn kit-star ${fav.has(plantedKit.id) ? 'on' : ''}`} onClick={() => star(plantedKit)} title={fav.has(plantedKit.id) ? 'Unstar this kit' : 'Star this kit as a favourite'} aria-label={fav.has(plantedKit.id) ? 'Unstar this kit' : 'Star this kit'} aria-pressed={fav.has(plantedKit.id)}>
+            {fav.has(plantedKit.id) ? '★' : '☆'}
+          </button>
+          <button className="icon-btn" onClick={() => remove(plantedKit)} title={plantedKit.id.startsWith('mine:') ? 'Delete this kit (the track keeps playing it)' : 'Remove this kit from the list (the track keeps playing it)'} aria-label="Delete this kit">
+            <Icon name="close" size={12} />
+          </button>
+        </div>
+      )}
       <div className={`kit-bar ${planted ? 'has-kit' : ''}`}>
         {planted && (
           <button className="btn kit-flip" onClick={() => flip(-1)} title="The kit before — replaces the track (⌘Z brings it back)" aria-label="Previous kit">
@@ -186,6 +217,38 @@ export function KitPicker() {
       {open && (
         <div className="kit-pop" ref={pop} style={{ left: pos.left, top: pos.top }} role="dialog" aria-label="Rhythm kits">
           <ul className="kit-list">
+            <li className="kit-list-tools">
+              <span className="kit-sort" role="group" aria-label="Sort kits">
+                <button className={kitSort === 'newest' ? 'on' : ''} aria-pressed={kitSort === 'newest'} onClick={() => setKitSort('newest')} title="Each group as it comes — your kits newest first">
+                  Newest
+                </button>
+                <button className={byFav ? 'on' : ''} aria-pressed={byFav} onClick={() => setKitSort('favorites')} title="Your starred kits first, in a group of their own">
+                  ★ first
+                </button>
+              </span>
+              <button
+                className="btn small ghost"
+                onClick={() => {
+                  if (!favKits.length) return toast('Star the kits you want to keep first (☆ on a kit) — then this clears the rest');
+                  const r = removeUnstarredKits();
+                  if (!r.count) return toast('Every kit in the list is a favourite');
+                  if (!allKits.some((k) => k.id === kitId && fav.has(k.id))) setKitId(allKits.find((k) => fav.has(k.id))?.id ?? KITS[0].id);
+                  toast(`Cleared ${r.count} kit${r.count > 1 ? 's' : ''} that weren’t favourites`, { label: 'Undo', run: r.restore });
+                }}
+                title="Delete your kits that aren’t starred, and hide the built-in ones that aren’t (Show hidden brings those back)"
+              >
+                Delete all non-★
+              </button>
+              {hiddenKits.length > 0 && (
+                <button className="btn small ghost" onClick={() => (showHiddenKits(), toast(`${hiddenKits.length} built-in kit${hiddenKits.length > 1 ? 's' : ''} back in the list`))} title="Bring back the built-in kits you removed">
+                  Show {hiddenKits.length} hidden
+                </button>
+              )}
+            </li>
+            {sections[0].key === 'fav' &&
+              (sections[0].kits.length
+                ? [<li key="group-fav" className="kit-group-head">{sections[0].label}</li>, ...sections[0].kits.map(kitRow)]
+                : [<li key="group-fav" className="kit-group-head">{sections[0].label}</li>, <li key="fav-empty" className="kit-mine-empty muted">No favourites yet — ☆ a kit to star it.</li>])}
             {/* My kits: save the track you're working on as a kit, or bring kits in from a file */}
             <li className="kit-group-head">{KIT_GROUPS.mine}</li>
             <li className="kit-mine-tools">
@@ -240,14 +303,14 @@ export function KitPicker() {
               />
             </li>
             {!mine.length && <li className="kit-mine-empty muted">Nothing saved yet.</li>}
-            {(Object.keys(KIT_GROUPS) as KitGroup[]).flatMap((g) => {
-              const kits = allKits.filter((k) => kitGroupOf(k) === g);
+            {sections.flatMap(({ key, label, kits }) => {
+              if (key === 'fav') return [];
               // My kits' header is above, with its tools
-              if (g === 'mine') return kits.map(kitRow);
+              if (key === 'mine') return kits.map(kitRow);
               return kits.length
                 ? [
-                    <li key={`group-${g}`} className="kit-group-head">
-                      {KIT_GROUPS[g]}
+                    <li key={`group-${key}`} className="kit-group-head">
+                      {label}
                     </li>,
                     ...kits.map(kitRow),
                   ]
