@@ -2052,49 +2052,43 @@ body,
   color: var(--accent);
 }
 .kit-fav-mark {
+  display: inline-grid;
   margin-left: 5px;
-  font-size: 0.8em;
+  vertical-align: 1px;
 }
-.kit-list .kit-row-actions .kit-star {
-  font: 400 13px/1 var(--sans);
-}
-/* the list's own tools: sort, clear the non-favourites, show hidden */
+/* the list's own tools, like My kits' row: favourites first, clear the rest, show hidden */
 .kit-list-tools {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
-  padding: 2px 2px var(--sp-2);
+  gap: 2px;
+  padding: var(--sp-1) 2px var(--sp-2);
   border-bottom: 1px solid var(--line-soft);
   margin-bottom: var(--sp-1);
 }
-.kit-sort {
+.kit-list .kit-list-tools .icon-btn {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 50%;
+}
+.kit-list .kit-list-tools .icon-btn.on {
+  color: var(--accent);
+}
+/* the bin with a small diamond beside it */
+.kit-list .kit-list-tools .kit-clear {
   display: flex;
-  width: 100%;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  overflow: hidden;
+  gap: 1px;
+  width: auto;
+  padding: 0 7px;
+  border-radius: 13px;
 }
-.kit-sort button {
-  border: 0;
-  background: none;
-  color: var(--ink-2);
-  font: 500 var(--fs-xs)/1 var(--mono);
-  padding: 6px 4px;
-  cursor: pointer;
-  flex: 1;
-  white-space: nowrap;
-}
-.kit-sort button.on {
-  background: var(--key-on);
-  color: var(--key-on-ink);
-}
-.kit-list-tools .btn.small {
-  flex: 1;
-  justify-content: center;
-  white-space: nowrap;
+.kit-list-tools .kit-unhide {
+  margin-left: auto;
   font-size: var(--fs-xs);
   padding: 3px 6px;
+  white-space: nowrap;
 }
 /* a toast with something to click */
 .toast.has-action {
