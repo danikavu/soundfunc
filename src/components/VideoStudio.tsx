@@ -72,44 +72,6 @@ async function onlyTheApp(track: MediaStreamTrack): Promise<boolean> {
   }
 }
 
-/** the phone's cut: 1080 × 1920 */
-const MOBILE = { w: 1080, h: 1920 };
-
-/**
- * The 9:16 strip the mobile cut lays the app out in (.mobile-cut .main), cut out of a capture of the
- * tab, frame by frame, at 1080 × 1920. `restricted`: the capture is of #root only, not the whole tab.
- */
-async function cutOut(track: MediaStreamTrack, restricted: boolean): Promise<{ stream: MediaStream; stop: () => void }> {
-  const video = document.createElement('video');
-  video.muted = true;
-  video.playsInline = true;
-  video.srcObject = new MediaStream([track]);
-  await video.play().catch(() => undefined);
-  const out = document.createElement('canvas');
-  out.width = MOBILE.w;
-  out.height = MOBILE.h;
-  const g = out.getContext('2d')!;
-  let raf = 0;
-  const draw = () => {
-    raf = requestAnimationFrame(draw);
-    const strip = document.querySelector('.mobile-cut .main');
-    const vw = video.videoWidth;
-    if (!strip || !vw) return;
-    const whole = restricted ? document.getElementById('root')!.getBoundingClientRect() : { left: 0, top: 0, width: window.innerWidth };
-    const s = vw / whole.width;
-    const r = strip.getBoundingClientRect();
-    g.drawImage(video, (r.left - whole.left) * s, (r.top - whole.top) * s, r.width * s, r.height * s, 0, 0, MOBILE.w, MOBILE.h);
-  };
-  draw();
-  return {
-    stream: out.captureStream(FPS),
-    stop: () => {
-      cancelAnimationFrame(raf);
-      video.srcObject = null;
-    },
-  };
-}
-
 /** a channel's place in a shuffle: the same shuffle always gives it the same one */
 function shuffleRank(id: string, shuffle: number): number {
   let h = 2166136261 ^ shuffle;
@@ -260,27 +222,31 @@ interface Box {
 }
 
 /** where everything sits in a frame */
-function layoutOf(format: Format, fns: boolean): { head: Box; viz: Box; fns: Box | null; foot: Box; font: number } {
+/**
+ * Where everything sits in the frame. With the functions shown the picture and the functions box share
+ * the room; with only the channels' names (`slim`) the box needs less: the picture takes ¾ of it.
+ */
+function layoutOf(format: Format, fns: boolean, slim = false): { head: Box; viz: Box; fns: Box | null; foot: Box; font: number } {
   if (format === 'story')
     return {
       head: { x: 64, y: 70, w: 952, h: 170 },
-      viz: { x: 32, y: 260, w: 1016, h: fns ? 900 : 1520 },
-      fns: fns ? { x: 64, y: 1200, w: 952, h: 600 } : null,
+      viz: { x: 32, y: 260, w: 1016, h: fns ? (slim ? 1135 : 900) : 1520 },
+      fns: fns ? (slim ? { x: 64, y: 1435, w: 952, h: 365 } : { x: 64, y: 1200, w: 952, h: 600 }) : null,
       foot: { x: 64, y: 1840, w: 952, h: 50 },
       font: 28,
     };
   if (format === 'square')
     return {
       head: { x: 56, y: 44, w: 968, h: 120 },
-      viz: { x: 28, y: 170, w: 1024, h: fns ? 540 : 820 },
-      fns: fns ? { x: 56, y: 730, w: 968, h: 290 } : null,
+      viz: { x: 28, y: 170, w: 1024, h: fns ? (slim ? 620 : 540) : 820 },
+      fns: fns ? (slim ? { x: 56, y: 810, w: 968, h: 210 } : { x: 56, y: 730, w: 968, h: 290 }) : null,
       foot: { x: 56, y: 1032, w: 968, h: 36 },
       font: 21,
     };
   return {
     head: { x: 60, y: 40, w: 1800, h: 110 },
-    viz: fns ? { x: 28, y: 160, w: 1240, h: 860 } : { x: 28, y: 160, w: 1864, h: 860 },
-    fns: fns ? { x: 1300, y: 176, w: 580, h: 830 } : null,
+    viz: fns ? { x: 28, y: 160, w: slim ? 1400 : 1240, h: 860 } : { x: 28, y: 160, w: 1864, h: 860 },
+    fns: fns ? (slim ? { x: 1460, y: 176, w: 420, h: 830 } : { x: 1300, y: 176, w: 580, h: 830 }) : null,
     foot: { x: 60, y: 1032, w: 1800, h: 36 },
     font: 21,
   };
@@ -436,6 +402,10 @@ export function VideoStudio() {
   const project = useStore((s) => s.project);
   const setPlaying = useStore((s) => s.setPlaying);
   const [format, setFormat] = useState<Format>('story');
+  /** 16:9 turned a quarter (clockwise) into a 9:16 video: the wide picture, for a phone held sideways */
+  const [turned, setTurned] = useState(false);
+  const turn = format === 'wide' && turned;
+  const turnRef = useRef<HTMLCanvasElement>(null);
   const [view, setView] = useState<View>('score');
   const [showFns, setShowFns] = useState(true);
   const [length, setLength] = useState(2);
@@ -444,8 +414,7 @@ export function VideoStudio() {
   const [shuffle, setShuffle] = useState(1);
   const [title, setTitle] = useState('');
   /** what is recorded: the composed frame, or the whole app filling the screen */
-  /** what is recorded: the composed frame, the whole app, or the app as a phone sees it (nodes left, the score running down on the right) */
-  const [source, setSource] = useState<'frame' | 'app' | 'mobile'>('frame');
+  const [source, setSource] = useState<'frame' | 'app'>('frame');
   /** the studio steps aside while the whole app is recorded */
   const [hidden, setHidden] = useState(false);
   const [mathView, setMathView] = useState<MathView>('formulas');
@@ -509,7 +478,7 @@ export function VideoStudio() {
   const preparing = useRef(false);
 
   const F = FORMATS[format];
-  const L = useMemo(() => layoutOf(format, showFns), [format, showFns]);
+  const L = useMemo(() => layoutOf(format, showFns, fnShow === 'names'), [format, showFns, fnShow]);
   const tracks = useMemo(() => audibleTracks(project.tracks), [project.tracks]);
   const loopBeats = songBeats(tracks, project.song);
   /** the channels a build-up brings in, in turn: every one, the switched-off ones too */
@@ -645,7 +614,7 @@ export function VideoStudio() {
    */
   const entered = useRef(new Map<string, { k: number; at: number }>());
   // a change to the frame is seen at once: a finished clip gives way to the live frame (it is kept)
-  useEffect(() => setPhase((ph) => (ph === 'done' ? 'idle' : ph)), [title, format, view, showFns, mathView, fnShow, fnSpot]);
+  useEffect(() => setPhase((ph) => (ph === 'done' ? 'idle' : ph)), [title, format, turned, view, showFns, mathView, fnShow, fnSpot]);
 
   // which channels sound right now, from the first pass of each (as the Score shows it)
   const renders = useMemo(() => (open ? tracks.map((t) => ({ track: t, r: getRender(t, project.song), len: patternBeats(t) })) : []), [open, tracks, project.song]);
@@ -842,6 +811,14 @@ export function VideoStudio() {
       g.fillText('SoundFunc', foot.x + foot.w / 2, foot.y + foot.h / 2, foot.w);
       g.textAlign = 'left';
       g.globalAlpha = 1;
+      // turned: the finished frame, a quarter turn clockwise, into the 9:16 canvas that is shown and recorded
+      const tc = turnRef.current;
+      if (tc) {
+        const tg = tc.getContext('2d')!;
+        tg.setTransform(0, 1, -1, 0, tc.width, 0);
+        tg.drawImage(c, 0, 0);
+        tg.setTransform(1, 0, 0, 1, 0, 0);
+      }
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
@@ -861,9 +838,9 @@ export function VideoStudio() {
   };
 
   /** this tab, captured by the browser while SoundFunc fills the screen — null when that was refused */
-  const appSource = async (mobile = false): Promise<Source | null> => {
+  const appSource = async (): Promise<Source | null> => {
     const leaveFull = () => {
-      document.documentElement.classList.remove('capturing', 'mobile-cut');
+      document.documentElement.classList.remove('capturing');
       if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
     };
     // both asked for at once, while the click still counts: full screen, then this tab
@@ -878,23 +855,17 @@ export function VideoStudio() {
       } as DisplayMediaStreamOptions);
       await full;
       document.documentElement.classList.add('capturing');
-      if (mobile) document.documentElement.classList.add('mobile-cut');
       const track = display.getVideoTracks()[0];
       const isClean = await onlyTheApp(track);
-      // the phone's cut: the nodes fit their narrower board; the take is the 9:16 strip, cut out of the tab
-      const cut = mobile ? await cutOut(track, isClean) : null;
-      if (mobile) setTimeout(() => window.dispatchEvent(new CustomEvent('sf-fit')), 150);
       // the screen let go of — Esc out of full screen, or the browser's Stop sharing — ends it all
       const left = () => !document.fullscreenElement && leave();
       document.addEventListener('fullscreenchange', left);
       track.addEventListener('ended', leave);
       return {
-        stream: cut ? cut.stream : new MediaStream([track]),
-        // the cut leaves the control bar (kept beside the strip) out either way
-        clean: isClean || !!cut,
+        stream: new MediaStream([track]),
+        clean: isClean,
         done: () => {
           document.removeEventListener('fullscreenchange', left);
-          cut?.stop();
           display.getTracks().forEach((t) => t.stop());
           leaveFull();
         },
@@ -920,15 +891,15 @@ export function VideoStudio() {
       for (let i = 0; i < 50 && texBlocks.some((b) => b.tex.some((v) => v.some((t) => mathPending(t, ink)))); i++) await new Promise((r) => setTimeout(r, 100));
     }
     preparing.current = false;
-    const c = frameRef.current;
-    if (c) await take({ stream: c.captureStream(FPS), clean: true, done: () => undefined }, F.label.replace(':', 'x'));
+    const c = turn ? turnRef.current : frameRef.current;
+    if (c) await take({ stream: c.captureStream(FPS), clean: true, done: () => undefined }, turn ? '16x9-turned' : F.label.replace(':', 'x'));
   };
 
   /** the whole app: fill the screen, step aside, and wait for Record */
   const arm = async () => {
     if (!mime || preparing.current) return;
     preparing.current = true;
-    const src = await appSource(source === 'mobile');
+    const src = await appSource();
     preparing.current = false;
     if (!src) return;
     session.current = src;
@@ -1019,7 +990,7 @@ export function VideoStudio() {
     }
     preparing.current = true;
     forgetClip();
-    await take(src, source === 'mobile' ? 'mobile' : 'screen', at);
+    await take(src, 'screen', at);
     preparing.current = false;
   };
 
@@ -1204,9 +1175,10 @@ export function VideoStudio() {
           </button>
         </header>
         <div className="sheet-body video-body">
-          <div className={`video-preview ${format}`}>
-            {/* the frame stays mounted under a finished clip, so Record again can draw it */}
-            <canvas ref={frameRef} className="video-frame" width={F.w} height={F.h} hidden={!!result && phase === 'done'} />
+          <div className={`video-preview ${turn ? 'story' : format}`}>
+            {/* the frame stays mounted under a finished clip, so Record again can draw it (turned, it is drawn here but the turned copy is shown) */}
+            <canvas ref={frameRef} className="video-frame" width={F.w} height={F.h} hidden={turn || (!!result && phase === 'done')} />
+            {turn && <canvas ref={turnRef} className="video-frame" width={F.h} height={F.w} hidden={!!result && phase === 'done'} />}
             {result && phase === 'done' && <video className="video-frame" src={result.url} controls playsInline />}
             {busy && (
               <div className="video-rec">
@@ -1221,19 +1193,17 @@ export function VideoStudio() {
                 Record
                 <Info>
                   Video frame: a clip of the score in the format below. Whole app: SoundFunc fills the screen (the browser asks once to share this tab) and waits for
-                  you to press Record. Mobile app: the same, as a 9:16 video for phones — the node board on the left and the score (or function) on the right, turned so
-                  the music runs from top to bottom. Stopped, the take starts from the top; playing, it starts at the next bar. Esc comes back here. Keep this tab in front while it
+                  you to press Record. Stopped, the take starts from the top; playing, it starts at the next bar. Esc comes back here. Keep this tab in front while it
                   records: a hidden tab stops drawing.
                   {mime && !mime.startsWith('video/mp4') && ' This browser records WebM. Most platforms take it; for Instagram, convert it to MP4 first.'}
                 </Info>
               </span>
-              <Seg<'frame' | 'app' | 'mobile'>
+              <Seg<'frame' | 'app'>
                 value={source}
                 onChange={(v) => !busy && setSource(v)}
                 options={[
                   { value: 'frame', label: 'Video frame' },
                   { value: 'app', label: 'Whole app, full screen' },
-                  { value: 'mobile', label: 'Mobile app (9:16)' },
                 ]}
               />
             </div>
@@ -1246,6 +1216,11 @@ export function VideoStudio() {
                 </Info>
               </span>
               <Seg<Format> value={format} onChange={(f) => !busy && setFormat(f)} options={(Object.keys(FORMATS) as Format[]).map((f) => ({ value: f, label: FORMATS[f].label }))} />
+              {format === 'wide' && (
+                <label className="row" style={{ gap: 6, fontSize: 'var(--fs-md)' }} title="The 16:9 picture turned a quarter (clockwise) into a 9:16 video — for a phone held sideways">
+                  <input type="checkbox" checked={turned} disabled={busy} onChange={(e) => setTurned(e.target.checked)} /> turned for a phone (9:16)
+                </label>
+              )}
             </div>
             )}
             <div className="field">
@@ -1405,8 +1380,8 @@ export function VideoStudio() {
                   <Icon name="stop" size={12} /> {stopping !== null ? 'Stop now' : loops === FREE ? 'Stop' : 'Stop here'}
                 </button>
               ) : (
-                <button className="btn primary" disabled={!mime} onClick={() => void (source !== 'frame' ? arm() : record())}>
-                  <span className="video-rec-dot" /> {source !== 'frame' ? 'Go full screen' : result ? 'Record again' : 'Record'}
+                <button className="btn primary" disabled={!mime} onClick={() => void (source === 'app' ? arm() : record())}>
+                  <span className="video-rec-dot" /> {source === 'app' ? 'Go full screen' : result ? 'Record again' : 'Record'}
                 </button>
               )}
               {result && !busy && (
