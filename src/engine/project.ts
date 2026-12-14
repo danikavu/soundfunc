@@ -92,6 +92,8 @@ export interface Track {
   playMode: PlayMode;
   /** glide: snap the continuous pitch to the scale */
   quantize: boolean;
+  /** glide, not snapped: how strongly the slide is drawn to the scale's notes, 0 (free) … 1 — smooth, never stepped (see magnetize) */
+  magnet: number;
   /** glide: portamento time in seconds */
   glide: number;
   muted: boolean;
@@ -123,6 +125,7 @@ export const TRACK_DEFAULTS: Omit<Track, 'id' | 'name' | 'color' | 'graph'> = {
   swing: 0,
   playMode: 'notes',
   quantize: true,
+  magnet: 0,
   glide: 0.03,
   muted: false,
   solo: false,
@@ -535,7 +538,7 @@ export function renderTrack(track: Track, song: Song, loop = 0, withTraces = tru
       curve.midi.push(
         drum
           ? drum.gm + clamp(out.pitch, -24, 24)
-          : limitPitch(valueToPitch(out.pitch, track.pitchMode, song.root, song.scale, track.octave, !glide || track.quantize, false), song.pitchRange ?? DEFAULT_PITCH_RANGE) +
+          : limitPitch(valueToPitch(out.pitch, track.pitchMode, song.root, song.scale, track.octave, !glide || track.quantize, false, glide ? track.magnet ?? 0 : 0), song.pitchRange ?? DEFAULT_PITCH_RANGE) +
               (glide && expression.bend ? clamp(out.bend, -48, 48) : 0),
       );
     }

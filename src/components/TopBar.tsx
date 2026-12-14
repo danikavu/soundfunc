@@ -12,25 +12,46 @@ import { openMidiFile } from './MidiImportSheet';
 import { Icon, Seg, Stepper, TextField, download, fileSafe, isProject } from './ui';
 import { JamRecorder } from './JamRecorder';
 import { clock } from '../engine/jam';
+import { pitchLockOf, pitchLockPatch, type PitchLock } from '../engine/pitchLock';
 import { JAM_FILES, exportJam, useJam } from '../state/jam';
 
-export function toast(msg: string) {
-  window.dispatchEvent(new CustomEvent('sf-toast', { detail: msg }));
+/** a message at the bottom of the screen — with an action (Undo…) it stays a little longer and can be clicked */
+export function toast(msg: string, action?: { label: string; run: () => void }) {
+  window.dispatchEvent(new CustomEvent('sf-toast', { detail: action ? { msg, action } : msg }));
 }
 
+type ToastAction = { label: string; run: () => void };
 function Toast() {
-  const [msg, setMsg] = useState<string | null>(null);
+  const [msg, setMsg] = useState<{ msg: string; action?: ToastAction } | null>(null);
   useEffect(() => {
     let t: number;
     const on = (e: Event) => {
-      setMsg((e as CustomEvent<string>).detail);
+      const d = (e as CustomEvent<string | { msg: string; action: ToastAction }>).detail;
+      const next: { msg: string; action?: ToastAction } = typeof d === 'string' ? { msg: d } : d;
+      setMsg(next);
       clearTimeout(t);
-      t = window.setTimeout(() => setMsg(null), 2400);
+      t = window.setTimeout(() => setMsg(null), next.action ? 6000 : 2400);
     };
     window.addEventListener('sf-toast', on);
     return () => window.removeEventListener('sf-toast', on);
   }, []);
-  return msg ? <div className="toast">{msg}</div> : null;
+  if (!msg) return null;
+  return (
+    <div className={`toast ${msg.action ? 'has-action' : ''}`}>
+      {msg.msg}
+      {msg.action && (
+        <button
+          className="toast-action"
+          onClick={() => {
+            msg.action!.run();
+            setMsg(null);
+          }}
+        >
+          {msg.action.label}
+        </button>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -274,8 +295,8 @@ function AllChannels() {
   const patchMelodic = useStore((s) => s.patchMelodic);
   const melodic = tracks.filter((t) => !isDrum(t.waveform));
   const allGlide = melodic.length > 0 && melodic.every((t) => t.playMode === 'glide');
-  const allSnap = melodic.length > 0 && melodic.every((t) => t.quantize);
-  const allFree = melodic.length > 0 && melodic.every((t) => !t.quantize);
+  const locks = new Set(melodic.map(pitchLockOf));
+  const lock: PitchLock | 'mixed' = melodic.length > 0 && locks.size === 1 ? [...locks][0] : 'mixed';
   const none = melodic.length === 0;
   return (
     <div className="field-inline">
@@ -294,15 +315,18 @@ function AllChannels() {
           Glide
         </button>
         {/* both lit only when every glide agrees — a mix of the two shows neither */}
-        <Seg<'snap' | 'free' | 'mixed'>
-          value={allSnap ? 'snap' : allFree ? 'free' : 'mixed'}
+        <Seg<PitchLock | 'mixed'>
+          value={lock}
           onChange={(v) => {
             if (v === 'mixed') return;
-            patchMelodic({ quantize: v === 'snap' });
-            toast(`${v === 'snap' ? 'Every glide snaps to the scale' : 'Every glide is free pitch — between the notes'} — ⌘Z to undo`);
+            patchMelodic(pitchLockPatch(v));
+            toast(
+              `${v === 'snap' ? 'Every glide snaps to the scale' : v === 'magnet' ? 'Every glide is drawn to the scale — smooth, lingering on its notes' : 'Every glide is free pitch — between the notes'} — ⌘Z to undo`,
+            );
           }}
           options={[
             { value: 'snap', label: 'Snap' },
+            { value: 'magnet', label: 'Magnet' },
             { value: 'free', label: 'Free pitch' },
           ]}
         />

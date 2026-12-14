@@ -788,6 +788,7 @@ To use one, copy its fields onto a channel (`waveform: "custom"` plus the rest):
 | `swing` | `0` | 0…0.95 — every odd step is played late by this fraction of a step. |
 | `playMode` | `"notes"` | 'notes' (a note per step) \| 'glide' (one continuous voice following the pitch; needs a glide-capable voice). |
 | `quantize` | `true` | boolean — glide only: snap the slide to the scale (true) or slide freely (false). |
+| `magnet` | `0` | number 0 … 1 — glide with quantize false: draws the slide smoothly to the scale’s notes (it lingers on each, never steps); 0 = free pitch, 0.6 a good pull. Ignored when quantize is true. |
 | `glide` | `0.03` | seconds — glide only: portamento between steps. |
 | `sliders` | `[]` | [{ name, value, min, max }] — named constants this channel’s formulas can read by name. |
 | `synth` | — | object — changes to the voice’s patch (melodic) or to the drum (see “Sound design”). Only the keys you set change. |

@@ -1100,7 +1100,7 @@ export function Visualizer({ stage }: { stage?: VizStage } = {}) {
           g.fillText(v.toFixed(1), padL - 8, y + 3);
           if (!isDrum(selected.waveform)) {
             // the note you will hear at this height — after the pitch range
-            const m = limitPitch(valueToPitch(v, selected.pitchMode, project.song.root, project.song.scale, selected.octave, !glide || selected.quantize, false), project.song.pitchRange);
+            const m = limitPitch(valueToPitch(v, selected.pitchMode, project.song.root, project.song.scale, selected.octave, !glide || selected.quantize, false, glide ? selected.magnet ?? 0 : 0), project.song.pitchRange);
             const name = midiToName(Math.round(m));
             g.textAlign = 'left';
             if (name !== lastNote) g.fillText(name, W - padR + 8, y + 3);

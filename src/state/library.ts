@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { bigStorage } from './bigStorage';
-import { uid, type Kit } from '../engine/presets';
+import { KITS, uid, type Kit } from '../engine/presets';
 import { SCALES, spellDegree } from '../engine/music';
 import type { Block } from '../engine/graphEdit';
 import { DRUMS, normalizeProject, TRACK_DEFAULTS, WAVEFORMS, type Project, type Slider, type Song, type Track, type Waveform } from '../engine/project';
@@ -230,9 +230,22 @@ interface Library {
   blocks: Block[];
   functions: SavedFunction[];
   kits: SavedKit[];
+  /** starred kits, by the id the picker knows them by (`mine:…` for yours, the built-in id otherwise) */
+  favKits: string[];
+  /** built-in kits taken out of the list (they can't be deleted; Show them again brings them back) */
+  hiddenKits: string[];
+  /** how the picker lists kits: each group newest first, or the starred ones first in a group of their own */
+  kitSort: 'newest' | 'favorites';
   /** saving under an existing name replaces it */
   saveKit: (kit: SavedKit) => void;
   deleteKit: (id: string) => void;
+  toggleFavKit: (pickerId: string) => void;
+  /** take a kit out of the list: delete yours, hide a built-in one */
+  removeKit: (pickerId: string) => void;
+  /** every kit not starred out of the list; returns how many, and a way to bring them back */
+  removeUnstarredKits: () => { count: number; restore: () => void };
+  showHiddenKits: () => void;
+  setKitSort: (sort: 'newest' | 'favorites') => void;
   /** add kits from a file; names that already exist get a number; returns how many */
   importKits: (kits: SavedKit[]) => number;
   saveFunction: (fn: SavedFunction) => void;
@@ -258,15 +271,35 @@ export const useLibrary = create<Library>()(
       blocks: [],
       functions: [],
       kits: [],
+      favKits: [],
+      hiddenKits: [],
+      kitSort: 'newest',
       saveKit: (kit) => set((s) => ({ kits: [...s.kits.filter((k) => k.name !== kit.name), kit] })),
-      deleteKit: (id) => set((s) => ({ kits: s.kits.filter((k) => k.id !== id) })),
+      deleteKit: (id) => set((s) => ({ kits: s.kits.filter((k) => k.id !== id), favKits: s.favKits.filter((f) => f !== `mine:${id}`) })),
+      toggleFavKit: (pickerId) => set((s) => ({ favKits: s.favKits.includes(pickerId) ? s.favKits.filter((f) => f !== pickerId) : [...s.favKits, pickerId] })),
+      removeKit: (pickerId) =>
+        pickerId.startsWith('mine:')
+          ? get().deleteKit(pickerId.slice(5))
+          : set((s) => ({ hiddenKits: s.hiddenKits.includes(pickerId) ? s.hiddenKits : [...s.hiddenKits, pickerId], favKits: s.favKits.filter((f) => f !== pickerId) })),
+      removeUnstarredKits: () => {
+        const { kits, hiddenKits, favKits } = get();
+        const fav = new Set(favKits);
+        const keep = kits.filter((k) => fav.has(`mine:${k.id}`));
+        const hide = KITS.filter((k) => !fav.has(k.id) && !hiddenKits.includes(k.id)).map((k) => k.id);
+        set({ kits: keep, hiddenKits: [...hiddenKits, ...hide] });
+        return { count: kits.length - keep.length + hide.length, restore: () => set({ kits, hiddenKits }) };
+      },
+      showHiddenKits: () => set({ hiddenKits: [] }),
+      setKitSort: (kitSort) => set({ kitSort }),
       importKits: (kits) => {
         const taken = new Set(get().kits.map((k) => k.name));
-        const added = kits.map((k) => {
+        const now = Date.now();
+        const added = kits.map((k, at) => {
           let name = k.name, i = 2;
           while (taken.has(name)) name = `${k.name} ${i++}`;
           taken.add(name);
-          return { ...k, id: uid('kit'), name };
+          // it joins My kits now — newest first puts it at the top, whatever date the file carries
+          return { ...k, id: uid('kit'), name, savedAt: now + at };
         });
         set((s) => ({ kits: [...s.kits, ...added] }));
         return added.length;
@@ -321,6 +354,9 @@ export const useLibrary = create<Library>()(
           voices: p?.voices ?? [],
           blocks: p?.blocks ?? [],
           kits: p?.kits ?? [],
+          favKits: p?.favKits ?? [],
+          hiddenKits: p?.hiddenKits ?? [],
+          kitSort: p?.kitSort === 'favorites' ? 'favorites' : 'newest',
           functions: (p?.functions ?? []).map(({ sliders, ...f }) => ({ ...f, track: { ...TRACK_DEFAULTS, ...f.track, sliders: f.track.sliders ?? sliders ?? [] } })),
           projects: (p?.projects ?? []).map((sp) => ({ ...sp, project: normalizeProject(sp.project) })),
         };

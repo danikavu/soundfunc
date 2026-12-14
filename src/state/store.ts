@@ -113,7 +113,7 @@ interface State {
   /** mute / solo every track at once (one undo step) */
   setAllTracks: (flag: 'muted' | 'solo' | 'locked', on: boolean) => void;
   /** change every melodic channel at once — glide, snap to scale… (drums have neither); one undo step */
-  patchMelodic: (patch: Partial<Pick<Track, 'playMode' | 'quantize'>>) => void;
+  patchMelodic: (patch: Partial<Pick<Track, 'playMode' | 'quantize' | 'magnet'>>) => void;
   /** copied nodes (with their wires and the sliders they read), ready to paste into any track */
   clipboard: NodeClip | null;
   /** copy nodes of a track; returns how many */

@@ -91,3 +91,33 @@ describe('speed: the fast paths give exactly what the slow ones did', () => {
     expect(useStore.getState().project).toBe(before);
   });
 });
+
+import { magnetize, SCALES, valueToPitch } from './music';
+describe('magnet: the soft pitch lock for glides', () => {
+  const major = SCALES.major.steps;
+  it('leaves the notes where they are, pulls what lies between towards them, and never steps', () => {
+    for (const pull of [0.2, 0.5, 1]) {
+      for (const n of [60, 62, 64, 65, 67, 69, 71, 72]) expect(magnetize(n, 0, major, pull)).toBeCloseTo(n, 9);
+      let prev = -Infinity;
+      for (let m = 55; m <= 80; m += 0.01) {
+        const v = magnetize(m, 0, major, pull);
+        expect(v).toBeGreaterThanOrEqual(prev - 1e-9); // never turns back: a rising slide keeps rising
+        if (prev > -Infinity) expect(v - prev).toBeLessThan(0.05); // no jump anywhere: no stairs
+        prev = v;
+      }
+    }
+    // a quarter of the way from C to D sits closer to C, more so the stronger the pull
+    const q = [0, 0.3, 0.6, 1].map((p) => magnetize(60.5, 0, major, p));
+    expect(q[0]).toBe(60.5);
+    for (let i = 1; i < q.length; i++) expect(q[i]).toBeLessThan(q[i - 1]);
+    // halfway between two notes is left halfway: the S is symmetric
+    expect(magnetize(61, 0, major, 0.8)).toBeCloseTo(61, 9);
+  });
+
+  it('is off at 0, works in every key and below the root, and is used only when not snapped', () => {
+    expect(magnetize(61.3, 0, major, 0)).toBe(61.3);
+    expect(magnetize(58.5, 3, SCALES.minor.steps, 0.6)).toBeLessThan(58.5 + 1e-9);
+    expect(valueToPitch(0.3, 'degree', 0, 'major', 4, false, false, 0.6)).toBeLessThan(valueToPitch(0.3, 'degree', 0, 'major', 4, false, false, 0));
+    expect(valueToPitch(0.3, 'degree', 0, 'major', 4, true, false, 0.6)).toBe(valueToPitch(0.3, 'degree', 0, 'major', 4, true, false, 0));
+  });
+});

@@ -126,6 +126,7 @@ export function valueToPitch(
   octave: number,
   quantize: boolean,
   clampToMidi = true,
+  magnet = 0,
 ): number {
   if (quantize) return valueToMidi(value, mode, root, scaleKey, octave, clampToMidi);
   const scale = (SCALES[scaleKey] ?? SCALES.major).steps;
@@ -139,7 +140,41 @@ export function valueToPitch(
     const b = degreeToMidi(lo + 1, root, scale, octave);
     midi = a + (b - a) * (d - lo);
   }
+  if (magnet > 0) midi = magnetize(midi, root, scale, magnet);
   return clampToMidi ? Math.max(0, Math.min(127, midi)) : midi;
+}
+
+/**
+ * The soft lock: a free pitch drawn towards the scale's notes without ever stepping. Between two
+ * neighbouring scale notes the pitch is eased along an S — slow (lingering) at each note, quick through
+ * the space between — so a slide still slides, smoothly, but sits on the key. Pull 0 changes nothing;
+ * ½ is a full S (the pitch's speed falls to zero right on each note); 1 eases twice, holding the notes
+ * longer still. A pitch on a note stays on it, and everything stays continuous: no stairs.
+ */
+export function magnetize(midi: number, root: number, scale: number[], pull: number): number {
+  if (!(pull > 0) || !Number.isFinite(midi) || !scale.length) return midi;
+  const rel = midi - root;
+  const oct = Math.floor(rel / 12);
+  const r = rel - oct * 12;
+  // the scale notes either side of it (the octave's top note is the next octave's root)
+  let a = scale[0], b = 12 + scale[0];
+  for (let i = 0; i < scale.length; i++) {
+    if (scale[i] <= r) {
+      a = scale[i];
+      b = i + 1 < scale.length ? scale[i + 1] : 12 + scale[0];
+    }
+  }
+  if (r < scale[0]) {
+    a = scale[scale.length - 1] - 12;
+    b = scale[0];
+  }
+  const span = b - a;
+  if (span <= 0) return midi;
+  let f = (r - a) / span;
+  const k = Math.min(1, pull) * 2;
+  // one S per half of the pull: f − s·sin(2πf)/2π keeps 0 and 1 where they are and flattens the curve there
+  for (const s of [Math.min(1, k), Math.max(0, k - 1)]) if (s > 0) f -= (s * Math.sin(2 * Math.PI * f)) / (2 * Math.PI);
+  return root + oct * 12 + a + span * f;
 }
 
 // ---------- pitch range ----------
