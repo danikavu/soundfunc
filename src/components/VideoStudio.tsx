@@ -72,6 +72,44 @@ async function onlyTheApp(track: MediaStreamTrack): Promise<boolean> {
   }
 }
 
+/** the phone's cut: 1080 × 1920 */
+const MOBILE = { w: 1080, h: 1920 };
+
+/**
+ * The 9:16 strip the mobile cut lays the app out in (.mobile-cut .main), cut out of a capture of the
+ * tab, frame by frame, at 1080 × 1920. `restricted`: the capture is of #root only, not the whole tab.
+ */
+async function cutOut(track: MediaStreamTrack, restricted: boolean): Promise<{ stream: MediaStream; stop: () => void }> {
+  const video = document.createElement('video');
+  video.muted = true;
+  video.playsInline = true;
+  video.srcObject = new MediaStream([track]);
+  await video.play().catch(() => undefined);
+  const out = document.createElement('canvas');
+  out.width = MOBILE.w;
+  out.height = MOBILE.h;
+  const g = out.getContext('2d')!;
+  let raf = 0;
+  const draw = () => {
+    raf = requestAnimationFrame(draw);
+    const strip = document.querySelector('.mobile-cut .main');
+    const vw = video.videoWidth;
+    if (!strip || !vw) return;
+    const whole = restricted ? document.getElementById('root')!.getBoundingClientRect() : { left: 0, top: 0, width: window.innerWidth };
+    const s = vw / whole.width;
+    const r = strip.getBoundingClientRect();
+    g.drawImage(video, (r.left - whole.left) * s, (r.top - whole.top) * s, r.width * s, r.height * s, 0, 0, MOBILE.w, MOBILE.h);
+  };
+  draw();
+  return {
+    stream: out.captureStream(FPS),
+    stop: () => {
+      cancelAnimationFrame(raf);
+      video.srcObject = null;
+    },
+  };
+}
+
 /** a channel's place in a shuffle: the same shuffle always gives it the same one */
 function shuffleRank(id: string, shuffle: number): number {
   let h = 2166136261 ^ shuffle;
@@ -406,7 +444,8 @@ export function VideoStudio() {
   const [shuffle, setShuffle] = useState(1);
   const [title, setTitle] = useState('');
   /** what is recorded: the composed frame, or the whole app filling the screen */
-  const [source, setSource] = useState<'frame' | 'app'>('frame');
+  /** what is recorded: the composed frame, the whole app, or the app as a phone sees it (nodes left, the score running down on the right) */
+  const [source, setSource] = useState<'frame' | 'app' | 'mobile'>('frame');
   /** the studio steps aside while the whole app is recorded */
   const [hidden, setHidden] = useState(false);
   const [mathView, setMathView] = useState<MathView>('formulas');
@@ -822,9 +861,9 @@ export function VideoStudio() {
   };
 
   /** this tab, captured by the browser while SoundFunc fills the screen — null when that was refused */
-  const appSource = async (): Promise<Source | null> => {
+  const appSource = async (mobile = false): Promise<Source | null> => {
     const leaveFull = () => {
-      document.documentElement.classList.remove('capturing');
+      document.documentElement.classList.remove('capturing', 'mobile-cut');
       if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
     };
     // both asked for at once, while the click still counts: full screen, then this tab
@@ -839,17 +878,23 @@ export function VideoStudio() {
       } as DisplayMediaStreamOptions);
       await full;
       document.documentElement.classList.add('capturing');
+      if (mobile) document.documentElement.classList.add('mobile-cut');
       const track = display.getVideoTracks()[0];
       const isClean = await onlyTheApp(track);
+      // the phone's cut: the nodes fit their narrower board; the take is the 9:16 strip, cut out of the tab
+      const cut = mobile ? await cutOut(track, isClean) : null;
+      if (mobile) setTimeout(() => window.dispatchEvent(new CustomEvent('sf-fit')), 150);
       // the screen let go of — Esc out of full screen, or the browser's Stop sharing — ends it all
       const left = () => !document.fullscreenElement && leave();
       document.addEventListener('fullscreenchange', left);
       track.addEventListener('ended', leave);
       return {
-        stream: new MediaStream([track]),
-        clean: isClean,
+        stream: cut ? cut.stream : new MediaStream([track]),
+        // the cut leaves the control bar (kept beside the strip) out either way
+        clean: isClean || !!cut,
         done: () => {
           document.removeEventListener('fullscreenchange', left);
+          cut?.stop();
           display.getTracks().forEach((t) => t.stop());
           leaveFull();
         },
@@ -883,7 +928,7 @@ export function VideoStudio() {
   const arm = async () => {
     if (!mime || preparing.current) return;
     preparing.current = true;
-    const src = await appSource();
+    const src = await appSource(source === 'mobile');
     preparing.current = false;
     if (!src) return;
     session.current = src;
@@ -974,7 +1019,7 @@ export function VideoStudio() {
     }
     preparing.current = true;
     forgetClip();
-    await take(src, 'screen', at);
+    await take(src, source === 'mobile' ? 'mobile' : 'screen', at);
     preparing.current = false;
   };
 
@@ -1176,17 +1221,19 @@ export function VideoStudio() {
                 Record
                 <Info>
                   Video frame: a clip of the score in the format below. Whole app: SoundFunc fills the screen (the browser asks once to share this tab) and waits for
-                  you to press Record. Stopped, the take starts from the top; playing, it starts at the next bar. Esc comes back here. Keep this tab in front while it
+                  you to press Record. Mobile app: the same, as a 9:16 video for phones — the node board on the left and the score (or function) on the right, turned so
+                  the music runs from top to bottom. Stopped, the take starts from the top; playing, it starts at the next bar. Esc comes back here. Keep this tab in front while it
                   records: a hidden tab stops drawing.
                   {mime && !mime.startsWith('video/mp4') && ' This browser records WebM. Most platforms take it; for Instagram, convert it to MP4 first.'}
                 </Info>
               </span>
-              <Seg<'frame' | 'app'>
+              <Seg<'frame' | 'app' | 'mobile'>
                 value={source}
                 onChange={(v) => !busy && setSource(v)}
                 options={[
                   { value: 'frame', label: 'Video frame' },
                   { value: 'app', label: 'Whole app, full screen' },
+                  { value: 'mobile', label: 'Mobile app (9:16)' },
                 ]}
               />
             </div>
@@ -1358,8 +1405,8 @@ export function VideoStudio() {
                   <Icon name="stop" size={12} /> {stopping !== null ? 'Stop now' : loops === FREE ? 'Stop' : 'Stop here'}
                 </button>
               ) : (
-                <button className="btn primary" disabled={!mime} onClick={() => void (source === 'app' ? arm() : record())}>
-                  <span className="video-rec-dot" /> {source === 'app' ? 'Go full screen' : result ? 'Record again' : 'Record'}
+                <button className="btn primary" disabled={!mime} onClick={() => void (source !== 'frame' ? arm() : record())}>
+                  <span className="video-rec-dot" /> {source !== 'frame' ? 'Go full screen' : result ? 'Record again' : 'Record'}
                 </button>
               )}
               {result && !busy && (
