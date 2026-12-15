@@ -29,7 +29,7 @@ type View = 'score' | 'function' | 'highway';
 type MathView = 'formulas' | 'latex';
 /** switching a channel is a click-free cut, not a fade (seconds) */
 const CUT = 0.006;
-/** functions one at a time: each eases in as its loop starts and out as it ends (beats) */
+/** only the newest channels: how long the ones that just came in take to ease in (beats) */
 const SPOT_FADE = 0.5;
 /** the stage's pixel ratio: the visualizer is drawn as on a 2× screen, whatever this one is */
 const RATIO = 2;
@@ -222,27 +222,31 @@ interface Box {
 }
 
 /** where everything sits in a frame */
-function layoutOf(format: Format, fns: boolean): { head: Box; viz: Box; fns: Box | null; foot: Box; font: number } {
+/**
+ * Where everything sits in the frame. With the functions shown the picture and the functions box share
+ * the room; with only the channels' names (`slim`) the box needs less: the picture takes ¾ of it.
+ */
+function layoutOf(format: Format, fns: boolean, slim = false): { head: Box; viz: Box; fns: Box | null; foot: Box; font: number } {
   if (format === 'story')
     return {
       head: { x: 64, y: 70, w: 952, h: 170 },
-      viz: { x: 32, y: 260, w: 1016, h: fns ? 900 : 1520 },
-      fns: fns ? { x: 64, y: 1200, w: 952, h: 600 } : null,
+      viz: { x: 32, y: 260, w: 1016, h: fns ? (slim ? 1135 : 900) : 1520 },
+      fns: fns ? (slim ? { x: 64, y: 1435, w: 952, h: 365 } : { x: 64, y: 1200, w: 952, h: 600 }) : null,
       foot: { x: 64, y: 1840, w: 952, h: 50 },
       font: 28,
     };
   if (format === 'square')
     return {
       head: { x: 56, y: 44, w: 968, h: 120 },
-      viz: { x: 28, y: 170, w: 1024, h: fns ? 540 : 820 },
-      fns: fns ? { x: 56, y: 730, w: 968, h: 290 } : null,
+      viz: { x: 28, y: 170, w: 1024, h: fns ? (slim ? 620 : 540) : 820 },
+      fns: fns ? (slim ? { x: 56, y: 810, w: 968, h: 210 } : { x: 56, y: 730, w: 968, h: 290 }) : null,
       foot: { x: 56, y: 1032, w: 968, h: 36 },
       font: 21,
     };
   return {
     head: { x: 60, y: 40, w: 1800, h: 110 },
-    viz: fns ? { x: 28, y: 160, w: 1240, h: 860 } : { x: 28, y: 160, w: 1864, h: 860 },
-    fns: fns ? { x: 1300, y: 176, w: 580, h: 830 } : null,
+    viz: fns ? { x: 28, y: 160, w: slim ? 1400 : 1240, h: 860 } : { x: 28, y: 160, w: 1864, h: 860 },
+    fns: fns ? (slim ? { x: 1460, y: 176, w: 420, h: 830 } : { x: 1300, y: 176, w: 580, h: 830 }) : null,
     foot: { x: 60, y: 1032, w: 1800, h: 36 },
     font: 21,
   };
@@ -253,13 +257,17 @@ const MIMES = ['video/mp4;codecs=avc1.42E01F,mp4a.40.2', 'video/mp4;codecs=avc1,
 const pickMime = () => (typeof MediaRecorder === 'undefined' ? null : MIMES.find((m) => MediaRecorder.isTypeSupported(m)) ?? null);
 
 /** what is written for a channel: pitch and velocity (drums: just when they hit), or pitch alone (no drums) */
-function channelOutputs(track: Track, pitchOnly: boolean) {
-  const ports = isDrum(track.waveform) ? (pitchOnly ? [] : ['velocity']) : pitchOnly ? ['pitch'] : ['pitch', 'velocity'];
+/** what the functions box writes for each channel: both functions, one of them, or just the channel's name */
+type FnShow = 'all' | 'pitch' | 'velocity' | 'names';
+function channelOutputs(track: Track, show: FnShow) {
+  const drum = isDrum(track.waveform);
+  // drums have no pitch function: Pitch leaves them out
+  const ports = show === 'names' ? [] : show === 'velocity' ? ['velocity'] : drum ? (show === 'pitch' ? [] : ['velocity']) : show === 'pitch' ? ['pitch'] : ['pitch', 'velocity'];
   return ports.length ? compose(track, true).math.outputs.filter((o) => ports.includes(o.port)) : [];
 }
 
 /** a channel's formulas as LaTeX, one per input: each in the ways it may be broken over lines */
-const channelTex = (track: Track, pitchOnly: boolean): string[][] => channelOutputs(track, pitchOnly).map((o) => texVariants(o.port, o.ast));
+const channelTex = (track: Track, show: FnShow): string[][] => channelOutputs(track, show).map((o) => texVariants(o.port, o.ast));
 
 /** the most and the least the typeset math is scaled (it grows only while every formula still fits the width) */
 const MATH_MOST = 1.4;
@@ -297,28 +305,30 @@ function setMath(blocks: { track: Track; tex: string[][] }[], box: Box, font: nu
 
 /** a channel's formulas as SoundFunc writes them — worked out again only when its nodes change */
 const linesMemo = new WeakMap<Track['graph'], Map<string, { port: string; text: string }[]>>();
-const channelLines = (track: Track, pitchOnly: boolean): { port: string; text: string }[] => {
+const channelLines = (track: Track, show: FnShow): { port: string; text: string }[] => {
   let byMode = linesMemo.get(track.graph);
   if (!byMode) linesMemo.set(track.graph, (byMode = new Map()));
-  const key = `${pitchOnly}|${track.waveform}|${track.playMode}`;
+  const key = `${show}|${track.waveform}|${track.playMode}`;
   let lines = byMode.get(key);
-  if (!lines) byMode.set(key, (lines = channelOutputs(track, pitchOnly).map((o) => ({ port: o.port, text: toSource(o.ast) }))));
+  if (!lines) byMode.set(key, (lines = channelOutputs(track, show).map((o) => ({ port: o.port, text: toSource(o.ast) }))));
   return lines;
 };
 
 /** channels' formulas laid out to fit the functions box: as many lines each as there is room for */
-function fitFunctions(tracks: Track[], L: { fns: Box | null; font: number }, pitchOnly: boolean) {
+function fitFunctions(tracks: Track[], L: { fns: Box | null; font: number }, show: FnShow) {
   if (!L.fns) return null;
   const g = document.createElement('canvas').getContext('2d')!;
   const { mono } = themeColours();
   const box = L.fns;
-  const channels = tracks.map((t) => ({ track: t, lines: channelLines(t, pitchOnly) })).filter((x) => x.lines.length);
+  // Names: every channel, just its name; otherwise the channels with something to write
+  const channels = tracks.map((t) => ({ track: t, lines: channelLines(t, show) })).filter((x) => show === 'names' || x.lines.length);
+  const perName = show === 'names' ? 1.35 : 2.35;
   for (let size = L.font; size >= 13; size -= 1) {
     g.font = `400 ${size}px ${mono}`;
     const lh = Math.round(size * 1.35);
     const room = Math.floor(box.h / lh);
     // as many channels as fit (each needs its name and a line), then a share of the room for each one's formulas
-    const count = Math.max(1, Math.min(channels.length, Math.floor((room + 0.35) / 2.35)));
+    const count = Math.max(1, Math.min(channels.length, Math.floor((room + 0.35) / perName)));
     const shown = channels.slice(0, count);
     const extra = channels.length > count ? 1 : 0;
     const perChannel = Math.max(1, Math.floor((room - extra - count * 1.35 + 0.35) / count));
@@ -392,6 +402,10 @@ export function VideoStudio() {
   const project = useStore((s) => s.project);
   const setPlaying = useStore((s) => s.setPlaying);
   const [format, setFormat] = useState<Format>('story');
+  /** 16:9 turned a quarter (clockwise) into a 9:16 video: the wide picture, for a phone held sideways */
+  const [turned, setTurned] = useState(false);
+  const turn = format === 'wide' && turned;
+  const turnRef = useRef<HTMLCanvasElement>(null);
   const [view, setView] = useState<View>('score');
   const [showFns, setShowFns] = useState(true);
   const [length, setLength] = useState(2);
@@ -414,8 +428,8 @@ export function VideoStudio() {
   const [trembleOn, setTrembleOn] = useState(false);
   const [trembleAmount, setTrembleAmount] = useState(0.5);
   const tremble = trembleOn ? trembleAmount : 0;
-  /** write only the pitch functions: no velocities, and so no drums */
-  const [pitchOnly, setPitchOnly] = useState(false);
+  /** what the functions box writes: both functions, pitch only (no drums), velocity only, or the channels' names */
+  const [fnShow, setFnShow] = useState<FnShow>('all');
   /** which channels are up (fading in or in) or down (fading out or out) */
   const [down, setDown] = useState<Set<string>>(new Set());
   /** channels brought back that are waiting for the next loop to begin */
@@ -464,7 +478,7 @@ export function VideoStudio() {
   const preparing = useRef(false);
 
   const F = FORMATS[format];
-  const L = useMemo(() => layoutOf(format, showFns), [format, showFns]);
+  const L = useMemo(() => layoutOf(format, showFns, fnShow === 'names'), [format, showFns, fnShow]);
   const tracks = useMemo(() => audibleTracks(project.tracks), [project.tracks]);
   const loopBeats = songBeats(tracks, project.song);
   /** the channels a build-up brings in, in turn: every one, the switched-off ones too */
@@ -572,7 +586,7 @@ export function VideoStudio() {
   useEffect(() => {
     if (open && mathView === 'latex') preloadMath();
   }, [open, mathView]);
-  const texBlocks = useMemo(() => (open && mathView === 'latex' ? tracks.map((t) => ({ track: t, tex: channelTex(t, pitchOnly) })).filter((x) => x.tex.length) : []), [open, mathView, tracks, pitchOnly]);
+  const texBlocks = useMemo(() => (open && mathView === 'latex' && fnShow !== 'names' ? tracks.map((t) => ({ track: t, tex: channelTex(t, fnShow) })).filter((x) => x.tex.length) : []), [open, mathView, tracks, fnShow]);
 
   // the title is the project's name until it is changed here; renaming or opening a project sets it again
   const projectId = useStore((st) => st.currentProjectId);
@@ -580,13 +594,27 @@ export function VideoStudio() {
 
   // each channel's formulas, laid out to fit the functions box: as many lines each as there is room for
   // (none while the studio is closed: it stays mounted, and this would run on every edit)
-  const fnLayout = useMemo(() => (open ? fitFunctions(tracks, L, pitchOnly) : null), [open, L, tracks, pitchOnly]);
+  const fnLayout = useMemo(() => (open ? fitFunctions(tracks, L, fnShow) : null), [open, L, tracks, fnShow]);
   /** one at a time: each step of the build-up laid out alone, with the whole box to itself */
   const [fnSpot, setFnSpot] = useState(false);
-  const spotOn = fnSpot && !!L.fns && build !== 'off' && order.length > 0;
-  const spotLayouts = useMemo(() => new Map(open && spotOn ? units.map((u) => [u.id, fitFunctions(u.tracks, L, pitchOnly)]) : []), [open, spotOn, units, L, pitchOnly]);
+  const spotOn = fnSpot && !!L.fns;
+  /** the layout for a set of channels, kept while the layout's inputs stay the same */
+  const spotLayouts = useMemo(() => {
+    const memo = new Map<string, ReturnType<typeof fitFunctions>>();
+    return (ts: Track[]) => {
+      const key = ts.map((t) => t.id).join('|');
+      if (!memo.has(key)) memo.set(key, fitFunctions(ts, L, fnShow));
+      return memo.get(key)!;
+    };
+  }, [L, fnShow, tracks]);
+  /**
+   * Newest only: which channels came in, and on which loop. A channel coming on (by a build-up, a group,
+   * or its key pressed live) is noted with the loop it came in on; the box shows the channels that came
+   * in on the latest such loop — all of them, three if three came in together — until the next ones do.
+   */
+  const entered = useRef(new Map<string, { k: number; at: number }>());
   // a change to the frame is seen at once: a finished clip gives way to the live frame (it is kept)
-  useEffect(() => setPhase((ph) => (ph === 'done' ? 'idle' : ph)), [title, format, view, showFns, mathView, pitchOnly, fnSpot]);
+  useEffect(() => setPhase((ph) => (ph === 'done' ? 'idle' : ph)), [title, format, turned, view, showFns, mathView, fnShow, fnSpot]);
 
   // which channels sound right now, from the first pass of each (as the Score shows it)
   const renders = useMemo(() => (open ? tracks.map((t) => ({ track: t, r: getRender(t, project.song), len: patternBeats(t) })) : []), [open, tracks, project.song]);
@@ -648,29 +676,43 @@ export function VideoStudio() {
       // faded as far as the channel is
       // one at a time: the channel (or group) the build-up brought in on this loop — round again after
       // the last — easing in as its loop starts and out as it ends
-      let spot: Unit | null = null;
+      let spotIds: Set<string> | null = null;
       let fade = 1;
       if (spotOn) {
         const pos = engine.position();
         const from = recorder.current?.state === 'recording' ? takeFrom.current : 0;
         const into = pos === null ? 0 : Math.max(0, pos - from);
-        const k = Math.floor(into / loopBeats + 1e-6);
-        spot = order[k % order.length];
-        if (pos !== null && order.length > 1) {
+        // the loop a channel came in on: a hair early still counts as the loop it lands on
+        const k = loopBeats > 0 ? Math.floor(into / loopBeats + 0.02) : 0;
+        const seen = entered.current;
+        let latest = -Infinity;
+        for (const t of tracks) {
+          const on = engine.levelOf(t.id) >= 0.02;
+          if (!on) seen.delete(t.id);
+          else if (!seen.has(t.id)) seen.set(t.id, { k, at: into });
+          const e = seen.get(t.id);
+          if (e && e.k > latest) latest = e.k;
+        }
+        // a new take starts the count again
+        for (const [id, e] of seen) if (e.k > k + 1) seen.set(id, { k, at: into });
+        const batch = tracks.filter((t) => seen.get(t.id)?.k === latest);
+        if (batch.length) {
+          spotIds = new Set(batch.map((t) => t.id));
           const ease = (x: number) => {
             const v = Math.min(1, Math.max(0, x));
             return v * v * (3 - 2 * v);
           };
-          const t = into - k * loopBeats;
-          fade = ease(t / SPOT_FADE) * ease((loopBeats - t) / SPOT_FADE);
+          // the newcomers ease in as their loop starts
+          if (pos !== null) fade = ease((into - Math.min(...batch.map((t) => seen.get(t.id)!.at))) / SPOT_FADE + 0.02);
         }
       }
-      const layout = spot ? spotLayouts.get(spot.id) ?? null : fnLayout;
+      const spotTracks = spotIds ? tracks.filter((t) => spotIds!.has(t.id)) : null;
+      const layout = spotTracks ? spotLayouts(spotTracks) : fnLayout;
       if (L.fns && layout && !empty) {
         const on = sounding(engine.position());
         const box = L.fns;
-        const ids = spot ? new Set(spot.tracks.map((t) => t.id)) : null;
-        const math = mathView === 'latex' ? setMath(ids ? texBlocks.filter((b) => ids.has(b.track.id)) : texBlocks, L.fns, L.font, T.ink) : null;
+        const ids = spotIds;
+        const math = mathView === 'latex' && fnShow !== 'names' ? setMath(ids ? texBlocks.filter((b) => ids.has(b.track.id)) : texBlocks, L.fns, L.font, T.ink) : null;
         const size = math ? math.size : layout.size;
         const lh = Math.round(size * 1.35);
         const indent = size * 1.6;
@@ -769,10 +811,18 @@ export function VideoStudio() {
       g.fillText('SoundFunc', foot.x + foot.w / 2, foot.y + foot.h / 2, foot.w);
       g.textAlign = 'left';
       g.globalAlpha = 1;
+      // turned: the finished frame, a quarter turn clockwise, into the 9:16 canvas that is shown and recorded
+      const tc = turnRef.current;
+      if (tc) {
+        const tg = tc.getContext('2d')!;
+        tg.setTransform(0, 1, -1, 0, tc.width, 0);
+        tg.drawImage(c, 0, 0);
+        tg.setTransform(1, 0, 0, 1, 0, 0);
+      }
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
-  }, [open, hidden, shake, quakeRise, loops, loopBeats, F, L, fnLayout, title, project, renders, mathView, texBlocks, spotOn, spotLayouts, order]);
+  }, [open, hidden, shake, quakeRise, loops, loopBeats, F, L, fnLayout, title, project, renders, mathView, texBlocks, spotOn, spotLayouts, tracks, fnShow]);
 
   const clearTimers = () => {
     for (const list of [timers, takeTimers]) {
@@ -841,8 +891,8 @@ export function VideoStudio() {
       for (let i = 0; i < 50 && texBlocks.some((b) => b.tex.some((v) => v.some((t) => mathPending(t, ink)))); i++) await new Promise((r) => setTimeout(r, 100));
     }
     preparing.current = false;
-    const c = frameRef.current;
-    if (c) await take({ stream: c.captureStream(FPS), clean: true, done: () => undefined }, F.label.replace(':', 'x'));
+    const c = turn ? turnRef.current : frameRef.current;
+    if (c) await take({ stream: c.captureStream(FPS), clean: true, done: () => undefined }, turn ? '16x9-turned' : F.label.replace(':', 'x'));
   };
 
   /** the whole app: fill the screen, step aside, and wait for Record */
@@ -1125,9 +1175,10 @@ export function VideoStudio() {
           </button>
         </header>
         <div className="sheet-body video-body">
-          <div className={`video-preview ${format}`}>
-            {/* the frame stays mounted under a finished clip, so Record again can draw it */}
-            <canvas ref={frameRef} className="video-frame" width={F.w} height={F.h} hidden={!!result && phase === 'done'} />
+          <div className={`video-preview ${turn ? 'story' : format}`}>
+            {/* the frame stays mounted under a finished clip, so Record again can draw it (turned, it is drawn here but the turned copy is shown) */}
+            <canvas ref={frameRef} className="video-frame" width={F.w} height={F.h} hidden={turn || (!!result && phase === 'done')} />
+            {turn && <canvas ref={turnRef} className="video-frame" width={F.h} height={F.w} hidden={!!result && phase === 'done'} />}
             {result && phase === 'done' && <video className="video-frame" src={result.url} controls playsInline />}
             {busy && (
               <div className="video-rec">
@@ -1165,6 +1216,11 @@ export function VideoStudio() {
                 </Info>
               </span>
               <Seg<Format> value={format} onChange={(f) => !busy && setFormat(f)} options={(Object.keys(FORMATS) as Format[]).map((f) => ({ value: f, label: FORMATS[f].label }))} />
+              {format === 'wide' && (
+                <label className="row" style={{ gap: 6, fontSize: 'var(--fs-md)' }} title="The 16:9 picture turned a quarter (clockwise) into a 9:16 video — for a phone held sideways">
+                  <input type="checkbox" checked={turned} disabled={busy} onChange={(e) => setTurned(e.target.checked)} /> turned for a phone (9:16)
+                </label>
+              )}
             </div>
             )}
             <div className="field">
@@ -1188,7 +1244,7 @@ export function VideoStudio() {
               <label className="row" style={{ gap: 6, fontSize: 'var(--fs-md)' }}>
                 <input type="checkbox" checked={showFns} disabled={busy} onChange={(e) => setShowFns(e.target.checked)} /> Functions
               </label>
-              {showFns && (
+              {showFns && fnShow !== 'names' && (
                 <Seg<MathView>
                   value={mathView}
                   onChange={setMathView}
@@ -1199,9 +1255,16 @@ export function VideoStudio() {
                 />
               )}
               {showFns && (
-                <label className="row" style={{ gap: 6, fontSize: 'var(--fs-md)' }} title="Leave out the velocities — and the drums, which have no pitch function">
-                  <input type="checkbox" checked={pitchOnly} onChange={(e) => setPitchOnly(e.target.checked)} /> Pitch only
-                </label>
+                <Seg<FnShow>
+                  value={fnShow}
+                  onChange={setFnShow}
+                  options={[
+                    { value: 'all', label: 'All' },
+                    { value: 'pitch', label: 'Pitch' },
+                    { value: 'velocity', label: 'Velocity' },
+                    { value: 'names', label: 'Names' },
+                  ]}
+                />
               )}
               <label className="row" style={{ gap: 6, fontSize: 'var(--fs-md)' }} title="The bass shakes the picture like a quake: the bottom wiggles hardest, the top not at all, each hit rising through it">
                 <input type="checkbox" checked={quakeOn} onChange={(e) => setQuakeOn(e.target.checked)} /> Quake
@@ -1291,9 +1354,9 @@ export function VideoStudio() {
                   <input type="checkbox" checked={byGroup} disabled={busy} onChange={(e) => setByGroup(e.target.checked)} /> a group at a time
                 </label>
               )}
-              {building && showFns && (
-                <label className="row" style={{ gap: 6, fontSize: 'var(--fs-md)' }} title="The functions show only the channel (or group) that came in on this loop, with the box to itself — then the next one, each easing in and out">
-                  <input type="checkbox" checked={fnSpot} onChange={(e) => setFnSpot(e.target.checked)} /> functions one at a time
+              {showFns && (
+                <label className="row" style={{ gap: 6, fontSize: 'var(--fs-md)' }} title="The functions box shows only the channels that came in last — every one that came in on that loop (a group, or the three you switched on live), with the box to themselves — until the next ones come in">
+                  <input type="checkbox" checked={fnSpot} onChange={(e) => setFnSpot(e.target.checked)} /> only the newest channels
                 </label>
               )}
             </div>
