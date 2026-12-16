@@ -273,6 +273,43 @@ describe('MIDI → functions', () => {
     expect(hits).toEqual([4, 4, 2, 1]);
   });
 
+  it('Every note with My voices: a melodic part, a channel per note wearing the library’s voices (a sine without) — drums stay drums', () => {
+    const n = (beat: number, midi: number) => ({ beat, end: beat + 0.5, midi, vel: 90 });
+    const lead = [n(0, 60), n(1, 64), n(2, 67), n(3, 64), n(4, 60), n(6, 72)];
+    const file = {
+      name: 'lead', bpm: 100, tempoChanges: 1, timeSig: [4, 4] as [number, number], keySig: null,
+      parts: [{ name: 'Lead', channel: 0, program: 0, notes: lead }, { name: 'Drums', channel: 9, program: null, notes: [n(0, 36), n(2, 38)] }],
+    };
+    const voices = [
+      { name: 'Glass', waveform: 'bell' as Waveform, timbre: 'sin(tau*p)', attack: 0.01, release: 0.4 },
+      { name: 'Reed', waveform: 'flute' as Waveform, timbre: 'sin(tau*p)', attack: 0.02, release: 0.3 },
+    ];
+    const r = midiToFunctions(file, { ...IMPORT_DEFAULTS, feel: 'exact', split: 'notes', noteSound: 'voices' }, '', voices);
+    const melodic = r.channels.filter((c) => c.kind !== 'drums');
+    expect(melodic.map((c) => c.midi)).toEqual([60, 64, 67, 72]);
+    expect(melodic.every((c) => /^[A-G]#?\d (Glass|Reed)$/.test(c.template.name))).toBe(true);
+    // handed out in turn from one shuffle: both voices used
+    expect(new Set(melodic.map((c) => c.template.waveform))).toEqual(new Set(['bell', 'flute']));
+    expect(melodic.every((c) => c.template.color === undefined)).toBe(true);
+    expect(r.channels.filter((c) => c.kind === 'drums').map((c) => c.template.waveform)).toEqual(['kick', 'snare']);
+    // each plays its own note, every time it was played
+    const song = { ...defaultProject().song, ...r.song };
+    for (const c of melodic) {
+      const t = trackFromTemplate(c.template, c.template.name, 0) as Track;
+      const len = patternBeats(t);
+      const got: number[] = [];
+      for (let k = 0; k * len < 8 - 1e-9; k++) for (const x of renderTrack(t, song, k, false).notes) if (k * len + x.beat < 8 - 1e-9) got.push(x.midi);
+      expect(got.length, c.template.name).toBe(lead.filter((x) => x.midi === c.midi).length);
+      expect(got.every((m) => m === c.midi)).toBe(true);
+    }
+    // the same draw each time; a new seed, another; no library: sines
+    const again = midiToFunctions(file, { ...IMPORT_DEFAULTS, feel: 'exact', split: 'notes', noteSound: 'voices' }, '', voices);
+    expect(again.channels.map((c) => c.template.name)).toEqual(r.channels.map((c) => c.template.name));
+    const bare = midiToFunctions(file, { ...IMPORT_DEFAULTS, feel: 'exact', split: 'notes', noteSound: 'voices' });
+    expect(bare.channels.filter((c) => c.kind !== 'drums').every((c) => c.template.waveform === 'sine')).toBe(true);
+    expect(bare.channels.filter((c) => c.kind !== 'drums').map((c) => c.template.name)).toEqual(['C4', 'E4', 'G4', 'C5']);
+  });
+
   it('One channel: the whole file as one — a band as one chord channel, a drum file as one drum channel', () => {
     const band = midiToFunctions(parseMidi(kitMidi('afterhours')), { ...IMPORT_DEFAULTS, split: 'one' });
     expect(band.channels).toHaveLength(1);

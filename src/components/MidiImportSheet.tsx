@@ -3,6 +3,7 @@ import { create } from 'zustand';
 import { IMPORT_DEFAULTS, ROLES, barsOf, drumChannelName, midiToFunctions, parseMidi, partColor, type Feel, type ImportOptions, type MidiFileData, type Role, type Split } from '../engine/midiImport';
 import { voiceLabel, type Waveform } from '../engine/project';
 import { useStore } from '../state/store';
+import { useLibrary } from '../state/library';
 import { toast } from './TopBar';
 import { Icon, Seg } from './ui';
 
@@ -81,6 +82,8 @@ const SPLIT_HINT: Record<Split, string> = {
   one: 'The whole file as one channel: every part’s notes together, chords found chord by chord. A file of only drums becomes one drum channel, the other drums tuned against the one played most.',
   notes: 'Every note number its own drum channel — for drum-rack files, where each pad is a note (C1 kick, D1 snare…). Pads are matched to drum voices by the General MIDI map.',
 };
+const NOTE_SOUND_HINT =
+  'How the notes of parts that aren’t on the drum channel sound. Drum kit: each note is a drum pad, matched by the General MIDI map (drum racks). My voices: each note is a melodic channel wearing one of your saved voices, handed out at random (a sine if you have none saved). Parts on the drum channel stay drums.';
 const OPTION_HINTS: Record<'harmony' | 'exact', [string, string]> = {
   harmony: ['Follow the chords', 'Find the chord of each bar, set it as the song’s Harmony, and write parts against it (h + …) when that is simpler — change the harmony later and the parts follow.'],
   exact: ['Every note exact', 'Notes outside the key make the song use every semitone, so nothing moves. Off: the song keeps its key and those notes snap to the nearest note in it.'],
@@ -117,7 +120,9 @@ function MidiSheet({ file }: { file: OpenFile }) {
   // every choice is kept for this file as it is made
   useEffect(() => remember(file.key, { opts, range, snap, skip: [...skip], adoptSong, asGroup }), [file.key, opts, range, snap, skip, adoptSong, asGroup]);
 
-  const result = useMemo(() => (range ? midiToFunctions(file.data, { ...opts, fromBeat: range[0], toBeat: range[1] }, file.name) : null), [file, opts, range]);
+  // Every note with voices draws from your saved voices
+  const voices = useLibrary((s) => s.voices);
+  const result = useMemo(() => (range ? midiToFunctions(file.data, { ...opts, fromBeat: range[0], toBeat: range[1] }, file.name, voices) : null), [file, opts, range, voices]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close();
     window.addEventListener('keydown', onKey);
@@ -141,14 +146,16 @@ function MidiSheet({ file }: { file: OpenFile }) {
       return next;
     });
   /** in the overview: is this note left out? (a drum note by its voice's channel; a part's notes when none of its channels come in) */
-  const dimKey = result ? `${[...skip].sort().join(',')}#${channels.length}#${opts.split ?? 'parts'}` : '';
+  const dimKey = result ? `${[...skip].sort().join(',')}#${channels.length}#${opts.split ?? 'parts'}#${opts.noteSound ?? 'drums'}#${opts.voiceSeed ?? 0}` : '';
   const dim = (part: number, midi: number, drum: boolean) => {
     if (!result) return false;
     // one channel: every note is in it
     if (opts.split === 'one') return channels.length > 0 && skip.has(keyOf(channels[0]));
     const mine = channels.filter((c) => c.part === part);
     if (!mine.length) return false;
-    if (drum || opts.split === 'notes') return skip.has(`${part}|${drumChannelName(midi, opts.split)}`);
+    // every note: the channel holding this note
+    if (opts.split === 'notes') return mine.some((c) => c.midi === midi && skip.has(keyOf(c)));
+    if (drum) return skip.has(`${part}|${drumChannelName(midi)}`);
     return mine.every((c) => skip.has(keyOf(c)));
   };
   /** the channels coming in first, then the ones left out — each in the file's order */
@@ -242,6 +249,34 @@ function MidiSheet({ file }: { file: OpenFile }) {
                 ]}
               />
             </span>
+            {opts.split === 'notes' && (
+              <>
+                <span className="midi-option-label" style={{ marginLeft: 'var(--sp-3)' }}>
+                  Sound
+                </span>
+                <span title={NOTE_SOUND_HINT}>
+                  <Seg<'drums' | 'voices'>
+                    value={opts.noteSound ?? 'drums'}
+                    onChange={(noteSound) => setOpts((o) => ({ ...o, noteSound }))}
+                    options={[
+                      { value: 'drums', label: 'Drum kit' },
+                      { value: 'voices', label: 'My voices' },
+                    ]}
+                  />
+                </span>
+                {opts.noteSound === 'voices' && (
+                  <button
+                    className="btn small"
+                    style={{ marginLeft: 'var(--sp-2)' }}
+                    disabled={!voices.length}
+                    onClick={() => setOpts((o) => ({ ...o, voiceSeed: (o.voiceSeed ?? 0) + 1 }))}
+                    title={voices.length ? `Hand out your ${voices.length} saved voice${voices.length === 1 ? '' : 's'} again, in another draw` : 'No saved voices yet: every note plays a sine. Save voices under Sound to draw from them'}
+                  >
+                    <Icon name="dice" size={12} /> {voices.length ? 'Draw again' : 'Sine (no voices saved)'}
+                  </button>
+                )}
+              </>
+            )}
           </div>
           <div className="midi-options">
             <span className="midi-option-label">Feel</span>
