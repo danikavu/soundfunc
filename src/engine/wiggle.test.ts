@@ -114,3 +114,10 @@ describe('Wiggle, opened up', () => {
     expect(at(13.9)).toBeLessThan(-2.8);
   });
 });
+
+describe('the formula editor knows every clock variable the engine has', () => {
+  it('nothing the engine reads is flagged as unknown while typing', async () => {
+    const { NODE_VARS } = await import('../components/FormulaEditor');
+    for (const v of ctxVars) expect(Object.keys(NODE_VARS), v).toContain(v);
+  });
+});
