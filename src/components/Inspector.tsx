@@ -18,6 +18,7 @@ import { BEND_RANGES } from '../engine/midi';
 import { FormulaEditor } from './FormulaEditor';
 import { Dropdown } from './Dropdown';
 import { MAGNET_DEFAULT, pitchLockOf, pitchLockPatch, type PitchLock } from '../engine/pitchLock';
+import { WIGGLE_DEFAULT, WIGGLE_SHAPES, type Wiggle } from '../engine/wiggle';
 import { MAX_STEPS, shortBeats, stepLabel } from '../engine/steps';
 
 type Tab = 'channel' | 'sound' | 'notes' | 'guide';
@@ -904,6 +905,7 @@ function ChannelTab() {
                 />
               )}
               <Slider label="Portamento" value={track.glide} min={0} max={0.5} format={(v) => `${Math.round(v * 1000)}ms`} onChange={(g) => alike({ glide: g })} reset={TRACK_DEFAULTS.glide} />
+              <WiggleControls track={track} alike={alike} />
             </>
           )}
         </>
@@ -1161,5 +1163,49 @@ export function Inspector() {
       {track && (tab === 'channel' || tab === 'sound') && <PickedNote />}
       {tab === 'guide' ? <GuideTab /> : !track ? <p className="empty">No channel selected.</p> : tab === 'channel' ? <ChannelTab /> : tab === 'sound' ? <SoundTab /> : <NotesTab />}
     </aside>
+  );
+}
+
+/**
+ * Wiggle (glide only): the notes played as notes — each held its own length at its own velocity — with
+ * the pitch dancing inside each one. Snap / Magnet / Free above shape the dance too: Snap makes it a trill.
+ */
+function WiggleControls({ track, alike }: { track: Track; alike: (patch: Partial<Track>) => void }) {
+  const w = track.wiggle;
+  const set = (patch: Partial<Wiggle>) => alike({ wiggle: { ...(w ?? WIGGLE_DEFAULT), ...patch } });
+  return (
+    <>
+      <div className="eyebrow eyebrow-info">
+        Wiggle
+        <Info>
+          Plays the channel’s notes as notes: each one is held for its own length at its own velocity, with rests between, like Notes mode. While a note sounds, its pitch dances around it. Shape: Sine is a vibrato, Zigzag a sharp
+          trill, Saw scoops, Square jumps between two pitches, Drift wanders, and Mix gives every note its own shape and direction. Depth is how far
+          (semitones each way), Rate how fast (cycles a beat), and Swell grows the dance in over the note (+) or lets it die away (−). Snap above
+          turns the dance into scale notes (a trill), Magnet draws it to them, Free leaves it smooth. Off: the glide follows the curve, as before.
+        </Info>
+      </div>
+      <Seg<'off' | 'on'>
+        value={w ? 'on' : 'off'}
+        onChange={(v) => alike({ wiggle: v === 'on' ? { ...WIGGLE_DEFAULT } : undefined })}
+        options={[
+          { value: 'off', label: 'Off' },
+          { value: 'on', label: 'Notes + wiggle' },
+        ]}
+      />
+      {w && (
+        <>
+          <div style={{ marginTop: 8 }}>
+            <Dropdown
+              label="Wiggle shape"
+              value={WIGGLE_SHAPES.find((x) => x.value === w.shape)?.label ?? 'Mix'}
+              groups={[{ title: 'Shape', items: WIGGLE_SHAPES.map((x) => ({ key: x.value, label: x.label, hint: x.hint, selected: x.value === w.shape, onSelect: () => set({ shape: x.value }) })) }]}
+            />
+          </div>
+          <Slider label="Depth" value={w.depth} min={0} max={12} format={(v) => `±${Math.round(v * 10) / 10} st`} onChange={(depth) => set({ depth })} reset={WIGGLE_DEFAULT.depth} />
+          <Slider label="Rate" value={w.rate} min={0.25} max={8} format={(v) => `${Math.round(v * 100) / 100}/beat`} onChange={(rate) => set({ rate })} reset={WIGGLE_DEFAULT.rate} />
+          <Slider label="Swell" value={w.swell} min={-1} max={1} format={(v) => (Math.abs(v) < 0.005 ? 'even' : v > 0 ? `in ${Math.round(v * 100)}%` : `out ${Math.round(-v * 100)}%`)} onChange={(swell) => set({ swell })} reset={WIGGLE_DEFAULT.swell} />
+        </>
+      )}
+    </>
   );
 }

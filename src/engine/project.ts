@@ -2,6 +2,7 @@ import { compileGraph, type Graph } from './graph';
 import { parse, renameVariable, tryCompile, type Compiled } from './expr';
 import { FIXED_LENGTHS, fixedLengthFor, type LengthMode } from './steps';
 import type { DrumParams, SynthParams } from './synth';
+import { wiggleAt, lockWiggle, type Wiggle } from './wiggle';
 import { chordTones, DEFAULT_PITCH_RANGE, limitPitch, midiToDegree, midiToFreq, midiToName, SCALES, spellDegree, valueToMidi, valueToPitch, type PitchMode, type PitchRange } from './music';
 
 export type DrumVoice = 'kick' | 'snare' | 'hat' | 'openhat' | 'clap' | 'rim' | 'tom' | 'crash';
@@ -96,6 +97,11 @@ export interface Track {
   magnet: number;
   /** glide: portamento time in seconds */
   glide: number;
+  /**
+   * glide: play the notes as notes — each held its length, at its velocity — with the pitch dancing
+   * inside each one (see wiggle.ts). Left out: the glide follows the curve, as ever.
+   */
+  wiggle?: Wiggle;
   muted: boolean;
   solo: boolean;
   /** the group it belongs to in the channel list (an id in the project's groups) */
@@ -440,6 +446,9 @@ export function renderTrack(track: Track, song: Song, loop = 0, withTraces = tru
   const key = keyLabel(song);
   const drum = isDrum(track.waveform) ? DRUMS[track.waveform] : null;
   const glide = track.playMode === 'glide' && !drum;
+  /** a wiggling glide: its notes, held (in steps: from u0 to u1), with the pitch dancing inside */
+  const wiggle = glide && track.wiggle ? track.wiggle : null;
+  const held: { u0: number; u1: number; vel: number; midi: number; seed: number }[] = [];
   let hasOutput = true;
   const L = scaleLength(song);
   const loopBeat = loop * patternBeats(track);
@@ -480,6 +489,15 @@ export function renderTrack(track: Track, song: Song, loop = 0, withTraces = tru
     pitchCurve.push(out.pitch);
     const vel = clamp(out.velocity, 0, 1);
     velocityCurve.push(vel);
+    if (wiggle && vel >= 0.01) {
+      // the note as Notes mode would play it — its pitch, start, length and rolls — held by the one glide voice
+      const midi = limitPitch(valueToMidi(out.pitch, track.pitchMode, song.root, song.scale, track.octave, false), song.pitchRange ?? DEFAULT_PITCH_RANGE);
+      const ratchet = clamp(Math.round(out.ratchet), 1, 8);
+      const u = n + Math.min(0.97, clamp(out.shift, 0, 0.95));
+      const len = ratchet > 1 ? 0.9 / ratchet : clamp(out.length, 0.05, 64);
+      for (let r = 0; r < ratchet; r++)
+        held.push({ u0: u + r / ratchet, u1: u + r / ratchet + len, vel: ratchet > 1 && r > 0 ? vel * (0.7 + (0.3 * r) / ratchet) : vel, midi, seed: (loop * 4099 + n) * 8 + r });
+    }
     if (vel < 0.01 || glide) continue;
 
     const range = song.pitchRange ?? DEFAULT_PITCH_RANGE;
@@ -527,10 +545,28 @@ export function renderTrack(track: Track, song: Song, loop = 0, withTraces = tru
   const curve: Curve = { res, beat: [], midi: [], velocity: [], raw: [] };
   if (glide && expression.slide) curve.slide = [];
   if (hasOutput) {
+    // a wiggling glide: which held note sounds at each sample (the latest started, until it ends)
+    held.sort((a, b) => a.u0 - b.u0);
+    const lock = track.quantize ? 'snap' : (track.magnet ?? 0) > 0 ? 'magnet' : 'free';
+    const scaleSteps = (SCALES[song.scale] ?? SCALES.major).steps;
+    let on = -1;
     for (let i = 0; i < track.steps * res; i++) {
       const u = i / res;
       // a glide is one long note: np is the phase within each step, and bend / pressure shape the slide itself
       const out = program.run(clock(u, u - Math.floor(u)))!;
+      if (wiggle) {
+        while (on + 1 < held.length && held[on + 1].u0 <= u + 1e-9) on++;
+        const h = on >= 0 && u < held[on].u1 ? held[on] : null;
+        curve.beat.push(u * sb);
+        curve.raw.push(out.pitch);
+        curve.slide?.push(clamp(out.slide, 0, 1));
+        curve.velocity.push(h ? h.vel * (expression.pressure ? clamp(out.pressure, 0, 1) : 1) : 0);
+        // in a rest the voice holds the last pitch, so the next note slides from there
+        const base = h ?? held[on] ?? held[0];
+        const midi = base ? (h ? lockWiggle(h.midi + wiggleAt(wiggle, (u - h.u0) * sb, (h.u1 - h.u0) * sb, h.seed), lock, song.root, scaleSteps, track.magnet ?? 0) : base.midi) : limitPitch(valueToMidi(out.pitch, track.pitchMode, song.root, song.scale, track.octave, false), song.pitchRange ?? DEFAULT_PITCH_RANGE);
+        curve.midi.push(midi + (expression.bend ? clamp(out.bend, -48, 48) : 0));
+        continue;
+      }
       curve.beat.push(u * sb);
       curve.raw.push(out.pitch);
       curve.slide?.push(clamp(out.slide, 0, 1));
