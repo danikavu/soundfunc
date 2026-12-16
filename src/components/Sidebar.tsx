@@ -5,7 +5,8 @@ import { audibleTracks, groupRuns, stretchOf, voiceLabel, type Group, type Track
 import { usePicked, useSelectedTrack, useStore } from '../state/store';
 import { Icon, download, fileSafe } from './ui';
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { functionFile, functionOf, readFunctionFile, useLibrary, type SavedFunction } from '../state/library';
+import { functionFile, functionOf, readFunctionFile, useLibrary, type BagChannel, type SavedFunction } from '../state/library';
+import { copyToBag } from '../state/bag';
 import { toast } from './TopBar';
 import { canLinkFolder, forgetPresetFolder, mergeFunctions, mergeKits, mergeVoices, openPresetFolder, readFolderFiles, usePresetFolder } from '../state/presetFolder';
 
@@ -312,6 +313,97 @@ function Fold({ id, title, count, defaultOpen = false, children }: { id: string;
   );
 }
 
+/**
+ * The channel bag: channels copied out of any project or kit, kept (in the library, across projects)
+ * until you let them go. Click one to plant it at the end, or drag it — or a whole batch, by its
+ * header — onto the channels, where the line shows.
+ */
+function ChannelBag({ onPointerDown, justDragged }: { onPointerDown: (e: ReactPointerEvent, channels: BagChannel[]) => void; justDragged: { current: boolean } }) {
+  const { bag, removeFromBag, clearBag } = useLibrary();
+  const plantChannels = useStore((s) => s.plantChannels);
+  // channels copied together stay together
+  const batches: BagChannel[][] = [];
+  for (const c of bag) {
+    const last = batches[batches.length - 1];
+    if (last && last[0].batch === c.batch) last.push(c);
+    else batches.push([c]);
+  }
+  const remove = (items: BagChannel[]) => {
+    const restore = removeFromBag(items.map((c) => c.id));
+    toast(items.length === 1 ? `Took “${items[0].name}” out of the bag` : `Took ${items.length} channels out of the bag`, { label: 'Undo', run: restore });
+  };
+  const plant = (items: BagChannel[]) => {
+    if (justDragged.current) return;
+    plantChannels(items);
+    toast(items.length === 1 ? `Planted “${items[0].name}” — it stays in the bag too` : `Planted ${items.length} channels — they stay in the bag too`);
+  };
+  const row = (c: BagChannel, inBatch: boolean) => (
+    <div key={c.id} className={`mine-row bag-row ${inBatch ? 'in-batch' : ''}`} onPointerDown={(e) => onPointerDown(e, [c])}>
+      <button className="preset reveal" onClick={() => plant([c])} title={`Plant “${c.name}” at the end — or drag it onto the channels, where you want it`}>
+        <span className="preset-line">
+          <b>
+            <i className="bag-dot" style={{ background: c.color }} />
+            {c.name}
+          </b>
+          <MiniScore id={`bag:${c.id}`} make={() => trackFromTemplate(c.track, c.name, 0)} color={c.color} />
+        </span>
+        <code>
+          from {c.from}
+          {c.groupName ? ` · ${c.groupName}` : ''}
+        </code>
+      </button>
+      <span className="mine-actions">
+        <button className="icon-btn" title={`Take “${c.name}” out of the bag`} aria-label={`Remove ${c.name} from the bag`} onClick={() => remove([c])}>
+          <Icon name="close" size={11} />
+        </button>
+      </span>
+    </div>
+  );
+  return (
+    <Fold id="channel-bag" title="Channel bag" count={bag.length} defaultOpen>
+      {bag.length === 0 ? (
+        <p className="muted fold-empty">Empty. Copy channels in with a channel’s bag button, or ⌘C — then plant them in any project or kit.</p>
+      ) : (
+        <div className="bag-tools">
+          <span className="muted" title="Click a channel to plant it at the end, or drag it onto the channels, where you want it">Click or drag to plant</span>
+          <button
+            className="icon-btn"
+            title={`Empty the bag — all ${bag.length} channels`}
+            aria-label="Empty the channel bag"
+            onClick={() => {
+              const n = bag.length;
+              const restore = clearBag();
+              toast(`Emptied the bag — ${n} channel${n === 1 ? '' : 's'}`, { label: 'Undo', run: restore });
+            }}
+          >
+            <Icon name="trash" size={12} />
+          </button>
+        </div>
+      )}
+      {batches.map((b) =>
+        b.length === 1 ? (
+          row(b[0], false)
+        ) : (
+          <div key={b[0].batch} className="bag-batch">
+            <div className="bag-batch-head" onPointerDown={(e) => onPointerDown(e, b)} onClick={() => plant(b)} title={`Plant all ${b.length} together at the end — or drag them onto the channels`}>
+              <Icon name="bag" size={11} />
+              <span>
+                {b.length} channels <small>from {b[0].from}</small>
+              </span>
+              <span className="bag-batch-tools" onClick={(e) => e.stopPropagation()}>
+                <button className="icon-btn" title={`Take all ${b.length} out of the bag`} aria-label="Remove this batch from the bag" onClick={() => remove(b)}>
+                  <Icon name="close" size={11} />
+                </button>
+              </span>
+            </div>
+            {b.map((c) => row(c, true))}
+          </div>
+        ),
+      )}
+    </Fold>
+  );
+}
+
 /** how far the pointer goes before a press on a channel is a drag (px) */
 const DRAG_FROM = 5;
 
@@ -320,6 +412,18 @@ interface Drop {
   ids: string[];
   slot: number;
   group: string | null;
+  /** channels coming in from the bag (none are moving): how many */
+  planting?: number;
+}
+
+/** what follows the pointer while channels come in from the bag */
+interface Ghost {
+  x: number;
+  y: number;
+  label: string;
+  color: string;
+  /** over the channels: let go to plant */
+  over: boolean;
 }
 
 /**
@@ -331,6 +435,7 @@ interface Drop {
 function useChannelDrag() {
   const list = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState<Drop | null>(null);
+  const [ghost, setGhost] = useState<Ghost | null>(null);
   /** a drag just ended: the click that follows isn't one */
   const justDragged = useRef(false);
   const stop = useRef<(() => void) | null>(null);
@@ -338,13 +443,35 @@ function useChannelDrag() {
   /** `group`: the group being dragged by its header */
   const onPointerDown = (e: ReactPointerEvent, ids: string[], group?: string) => {
     if (e.button !== 0 || e.pointerType === 'touch' || (e.target as Element).closest('.ms-col, .track-actions, .group-tools, input')) return;
+    start(e, ids, group);
+  };
+  /** channels from the bag, dragged onto the list: planted where the line shows */
+  const onBagPointerDown = (e: ReactPointerEvent, channels: BagChannel[]) => {
+    if (e.button !== 0 || e.pointerType === 'touch' || (e.target as Element).closest('.mine-actions, .bag-batch-tools')) return;
+    start(e, [], undefined, channels);
+  };
+  const start = (e: ReactPointerEvent, ids: string[], group?: string, planting?: BagChannel[]) => {
     stop.current?.();
     const x0 = e.clientX, y0 = e.clientY;
     const ends = new AbortController();
     const { signal } = ends;
     let moving: string[] | null = null;
-    let drop: Drop | null = null, y = y0, raf = 0;
+    let drop: Drop | null = null, x = x0, y = y0, raf = 0;
+    /** is the pointer over the list of channels? (a drag from the bag counts only there) */
+    const overList = () => {
+      const b = list.current?.getBoundingClientRect();
+      return !!b && x >= b.left && x <= b.right && y >= b.top && y <= b.bottom;
+    };
     const place = () => {
+      if (planting) {
+        const over = overList();
+        setGhost({ x, y, over, color: planting[0].color, label: planting.length === 1 ? planting[0].name : `${planting.length} channels` });
+        if (!over) {
+          drop = null;
+          setDrag((d) => (d && d.slot < 0 ? d : { ids: [], slot: -1, group: null, planting: planting.length }));
+          return;
+        }
+      }
       const rows = [...(list.current?.querySelectorAll<HTMLElement>('[data-row]') ?? [])];
       const boxes = rows.map((r) => r.getBoundingClientRect());
       let slot = boxes.filter((r) => y > r.top + r.height / 2).length;
@@ -360,13 +487,15 @@ function useChannelDrag() {
         into = null;
       }
       void after;
-      drop = { ids: moving!, slot, group: into };
+      drop = { ids: moving!, slot, group: into, planting: planting?.length };
       setDrag((d) => (d && d.slot === drop!.slot && d.group === drop!.group ? d : drop));
     };
     const scroll = () => {
       raf = requestAnimationFrame(scroll);
       const box = list.current;
       if (!box) return;
+      // from the bag, the list scrolls only while the pointer is over it
+      if (planting && !overList()) return;
       const b = box.getBoundingClientRect();
       // the header stays put over the top of the list
       const top = (box.querySelector('.side-channels-head')?.getBoundingClientRect().bottom ?? b.top) + 16;
@@ -382,6 +511,7 @@ function useChannelDrag() {
       document.documentElement.classList.remove('dragging-channels');
       if (!moving) return;
       setDrag(null);
+      setGhost(null);
       justDragged.current = true;
       setTimeout(() => (justDragged.current = false), 0);
       if (!ok || !drop) return;
@@ -390,17 +520,25 @@ function useChannelDrag() {
       const { tracks } = useStore.getState().project;
       const r = rows[drop.slot]?.dataset;
       const to = !r ? tracks.length : r.kind === 'track' ? tracks.findIndex((t) => t.id === r.id) : tracks.findIndex((t) => t.group === r.group);
+      if (planting) {
+        useStore.getState().plantChannels(planting, Math.max(0, to), drop.group);
+        toast(planting.length === 1 ? `Planted “${planting[0].name}” — it stays in the bag too` : `Planted ${planting.length} channels — they stay in the bag too`);
+        return;
+      }
       useStore.getState().moveTracks(moving, Math.max(0, to), group ? undefined : drop.group);
     };
     stop.current = () => done(false);
     window.addEventListener(
       'pointermove',
       (m) => {
+        x = m.clientX;
         y = m.clientY;
         if (!moving) {
           if (Math.hypot(m.clientX - x0, m.clientY - y0) < DRAG_FROM) return;
           moving = ids;
           document.documentElement.classList.add('dragging-channels');
+          // no text gets selected on the way
+          window.getSelection()?.removeAllRanges();
           scroll();
         }
         place();
@@ -419,7 +557,7 @@ function useChannelDrag() {
       { signal, capture: true },
     );
   };
-  return { list, drag, justDragged, onPointerDown };
+  return { list, drag, ghost, justDragged, onPointerDown, onBagPointerDown };
 }
 
 /** a group's header: fold it, name it, mute or solo all of it, let it go; click to select its channels, drag to move them */
@@ -480,6 +618,9 @@ function GroupHead({ group, tracks, row, drop, dragged, onPointerDown, justDragg
         </span>
       )}
       <div className="group-tools" onClick={(e) => e.stopPropagation()}>
+        <button className="ms remove" title="Copy the group to the channel bag — to plant it in another project or kit" aria-label={`Copy ${group.name} to the bag`} onClick={() => toast(copyToBag(ids))}>
+          <Icon name="bag" size={11} />
+        </button>
         <button className="ms remove" title="Ungroup — the channels stay" aria-label={`Ungroup ${group.name}`} onClick={() => ungroup(group.id)}>
           <Icon name="close" size={11} />
         </button>
@@ -503,7 +644,7 @@ export function Sidebar() {
   const { project, selectTrack, pickTrack, updateTrack, editTracks, addTrack, removeTrack, duplicateTrack, duplicateTracks, removeTracks, setAllTracks, groupTracks } = useStore();
   const picked = usePicked().map((t) => t.id);
   const many = picked.length > 1;
-  const { list, drag, justDragged, onPointerDown } = useChannelDrag();
+  const { list, drag, ghost, justDragged, onPointerDown, onBagPointerDown } = useChannelDrag();
   /** a channel's M, S or lock: on one of several selected, it sets them all */
   const flag = (t: (typeof project.tracks)[number], patch: { muted?: boolean; solo?: boolean; locked?: boolean }) =>
     many && picked.includes(t.id) ? editTracks(picked, patch) : updateTrack(t.id, patch);
@@ -598,6 +739,14 @@ export function Sidebar() {
           </div>
           <span className={`led ${audible.has(t.id) ? 'on' : ''}`} title={audible.has(t.id) ? 'Sounding' : t.muted ? 'Muted' : 'Silent — another channel is soloed'} />
           <div className="track-actions" onClick={(e) => e.stopPropagation()}>
+            <button
+              className="ms remove"
+              title={many && picked.includes(t.id) ? `Copy the ${picked.length} selected channels to the channel bag (⌘C)` : 'Copy to the channel bag — to plant it in another project or kit (⌘C)'}
+              aria-label={`Copy ${t.name} to the bag`}
+              onClick={() => toast(copyToBag(many && picked.includes(t.id) ? picked : [t.id]))}
+            >
+              <Icon name="bag" size={11} />
+            </button>
             <button className="ms remove" title="Duplicate channel — every node, value and slider" aria-label={`Duplicate ${t.name}`} onClick={() => duplicateTrack(t.id)}>
               <Icon name="copy" size={11} />
             </button>
@@ -610,7 +759,7 @@ export function Sidebar() {
   // two halves that scroll on their own: the channels always in view above, kits and functions below
   return (
     <aside className="panel side-split">
-      <div className="side-half side-channels" ref={list}>
+      <div className={`side-half side-channels ${drag?.planting ? `bag-target ${drag.slot >= 0 ? 'bag-over' : ''}` : ''}`} ref={list}>
       {/* the header and its keys stay put while a long list of channels scrolls under them */}
       <div className="side-channels-head">
       <div className="channels-title">
@@ -712,6 +861,7 @@ export function Sidebar() {
       </div>
 
       <div className="side-half side-plant">
+      <ChannelBag onPointerDown={onBagPointerDown} justDragged={justDragged} />
       <KitPicker />
 
       <div className="eyebrow">Plant a function</div>
@@ -722,6 +872,13 @@ export function Sidebar() {
         ))}
       </Fold>
       </div>
+      {ghost && (
+        <div className={`bag-ghost ${ghost.over ? 'over' : ''}`} style={{ left: ghost.x + 14, top: ghost.y + 10 }} aria-hidden>
+          <i className="bag-dot" style={{ background: ghost.color }} />
+          {ghost.over ? '+ ' : ''}
+          {ghost.label}
+        </div>
+      )}
     </aside>
   );
 }

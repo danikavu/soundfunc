@@ -2105,3 +2105,103 @@ body,
   padding: 2px 8px;
   cursor: pointer;
 }
+
+/* ---------- the channel bag ----------
+   Channels copied out of any project, to plant in another: each with its mini score, batches
+   copied together under one header. Drag a row (or a batch's header) onto the channels. */
+.bag-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 2px var(--sp-1);
+  border-bottom: 1px solid var(--line-soft);
+  margin-bottom: var(--sp-1);
+}
+.bag-tools .muted {
+  flex: 1;
+  font-size: var(--fs-xs);
+}
+.bag-tools .icon-btn {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 50%;
+}
+.bag-row,
+.bag-batch-head {
+  cursor: grab;
+}
+.bag-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  transform: rotate(45deg);
+  vertical-align: 1px;
+}
+.bag-batch {
+  margin: 2px 0 var(--sp-1);
+}
+.bag-batch-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  color: var(--ink-3);
+  font-size: var(--fs-sm);
+  border-radius: 4px;
+}
+.bag-batch-head:hover {
+  background: var(--paper-2);
+  color: var(--ink);
+}
+.bag-batch-head small {
+  color: var(--ink-3);
+  margin-left: 4px;
+}
+.bag-batch-tools {
+  margin-left: auto;
+  opacity: 0;
+  transition: opacity 0.2s var(--ease);
+}
+.bag-batch-head:hover .bag-batch-tools {
+  opacity: 1;
+}
+.bag-batch-tools .icon-btn {
+  width: 22px;
+  height: 22px;
+}
+.bag-row.in-batch {
+  margin-left: 8px;
+  border-left: 1px solid var(--line-soft);
+  padding-left: 4px;
+}
+/* the channels, while something from the bag is on its way */
+.side-channels.bag-target {
+  outline: 1px dashed var(--line);
+  outline-offset: -3px;
+}
+.side-channels.bag-over {
+  outline: 1px dashed var(--accent);
+  background: var(--accent-soft);
+}
+.bag-ghost {
+  position: fixed;
+  z-index: 1000;
+  pointer-events: none;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--paper);
+  color: var(--ink-3);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+}
+.bag-ghost.over {
+  border-color: var(--accent);
+  color: var(--ink);
+}

@@ -17,6 +17,11 @@ import { VideoStudio } from './components/VideoStudio';
 import { MidiDropOverlay, MidiImportSheet, isMidiFile, openMidiFile, useMidiImport } from './components/MidiImportSheet';
 import { saveGarden } from './components/GardenMenu';
 import { paintOverlays } from './components/overlays';
+import { copySelectedChannels, pasteLastBatch } from './state/bag';
+import { toast } from './components/TopBar';
+
+/** what ⌘C copied last: ⌘V pastes nodes into a channel, or plants the channels */
+let lastCopy: 'nodes' | 'channels' = 'nodes';
 
 // a tick box or a slider isn't typing: Space still plays
 const isTyping = (t: EventTarget | null) =>
@@ -68,9 +73,26 @@ export function App() {
         e.preventDefault();
         void togglePlay();
       } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'c') {
-        if (copySelected()) e.preventDefault();
+        if (copySelected()) {
+          lastCopy = 'nodes';
+          e.preventDefault();
+          return;
+        }
+        // no nodes selected: the selected channels go into the channel bag (unless it's text being copied)
+        if (!window.getSelection()?.isCollapsed) return;
+        const said = copySelectedChannels();
+        if (!said) return;
+        lastCopy = 'channels';
+        e.preventDefault();
+        toast(said);
       } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'v') {
-        if (pasteInto()) e.preventDefault();
+        if (lastCopy === 'channels') {
+          const said = pasteLastBatch();
+          if (said) {
+            e.preventDefault();
+            toast(said);
+          }
+        } else if (pasteInto()) e.preventDefault();
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         if (e.shiftKey) useStore.getState().redo();

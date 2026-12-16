@@ -5,7 +5,7 @@ import { bigStorage } from './bigStorage';
 import type { GEdge, GNode, Graph, NodeData } from '../engine/graph';
 import type { EditResult } from '../engine/graphEdit';
 import { applyGrid, gridOf, type Grid } from '../engine/steps';
-import type { SavedFunction } from './library';
+import type { BagChannel, SavedFunction } from './library';
 import { defaultProject, KITS, pickColor, PRESETS, trackFromPreset, trackFromTemplate, uid, type Kit } from '../engine/presets';
 import { mutateHarmony } from '../engine/mutate';
 import { runJobs } from '../engine/mutatePool';
@@ -74,6 +74,11 @@ interface State {
   plantTrack: (track: Track) => void;
   /** plant a saved function: its track, with its own sliders */
   plantFunction: (fn: SavedFunction) => void;
+  /**
+   * plant channels from the bag: before channel `at` (the end when left out), into `group` (an existing
+   * one) — or, when two or more came from the same group, in a new group of that name. Returns their ids.
+   */
+  plantChannels: (channels: BagChannel[], at?: number, group?: string | null) => string[];
   /** run a structural edit (explode, collapse, insert…) on a track's graph; returns an error message or null */
   applyGraphEdit: (trackId: string, edit: (g: Graph) => EditResult) => string | null;
   /** a node being listened to on its own (not saved) */
@@ -388,6 +393,41 @@ export const useStore = create<State>()(
           const track = fitToSong({ ...trackFromTemplate(structuredClone(fn.track), fn.name, project.tracks.length), color: pickColor(colorsIn(project)) }, project.song);
           commit((p) => ({ ...p, tracks: [...p.tracks, track] }));
           set({ selectedTrackId: track.id });
+        },
+        plantChannels: (channels, at, group) => {
+          const p0 = get().project;
+          if (!channels.length) return [];
+          const used = colorsIn(p0);
+          // a group they shared comes along — when there are at least two of them to fill it
+          const groups: Group[] = [];
+          const newGroup = new Map<string, string>();
+          if (!group) {
+            const taken = new Set((p0.groups ?? []).map((g) => g.name));
+            const count = new Map<string, number>();
+            for (const c of channels) if (c.groupName) count.set(c.groupName, (count.get(c.groupName) ?? 0) + 1);
+            for (const [name, n] of count) {
+              if (n < 2) continue;
+              let label = name;
+              for (let i = 2; taken.has(label); i++) label = `${name} ${i}`;
+              taken.add(label);
+              const g: Group = { id: uid('group'), name: label };
+              groups.push(g);
+              newGroup.set(name, g.id);
+            }
+          }
+          const tracks = channels.map((c, i): Track => {
+            // its own colour, unless a channel here wears it already
+            const color = c.color && !used.includes(c.color) ? c.color : pickColor(used);
+            used.push(color);
+            const t = trackFromTemplate(structuredClone(c.track), c.name, p0.tracks.length + i);
+            const g = group ?? (c.groupName ? newGroup.get(c.groupName) : undefined);
+            return fitToSong({ ...t, color, muted: false, solo: false, group: g ?? undefined }, p0.song);
+          });
+          const to = Math.max(0, Math.min(at ?? p0.tracks.length, p0.tracks.length));
+          commit((p) => tidyGroups({ ...p, groups: [...(p.groups ?? []), ...groups], tracks: [...p.tracks.slice(0, to), ...tracks, ...p.tracks.slice(to)] }));
+          const ids = tracks.map((t) => t.id);
+          set({ selectedTrackId: ids[0], picked: ids.length > 1 ? ids : [] });
+          return ids;
         },
         showImport: false,
         setShowImport: (showImport) => set({ showImport }),

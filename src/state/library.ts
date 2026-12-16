@@ -148,6 +148,41 @@ export const savedKitOf = (k: Kit): SavedKit => ({
   tracks: structuredClone(k.tracks),
 });
 
+/** a channel as it is carried between projects: everything but where it sat in its old one */
+export type ChannelTemplate = Omit<Track, 'id' | 'name' | 'color' | 'muted' | 'solo' | 'group'>;
+
+/**
+ * A channel in the bag: copied out of one project (or kit) to plant in another. Channels copied
+ * together share a `batch` and plant together; a group they were in comes along by name.
+ */
+export interface BagChannel {
+  id: string;
+  name: string;
+  color: string;
+  savedAt: number;
+  batch: string;
+  groupName?: string;
+  /** the project it was copied from */
+  from: string;
+  track: ChannelTemplate;
+}
+
+/** a channel's template, tidied like a saved function's */
+export function templateOf(t: Track): ChannelTemplate {
+  const { id: _id, name: _name, color: _color, muted: _m, solo: _s, group: _g, ...rest } = t;
+  return {
+    ...rest,
+    graph: {
+      nodes: t.graph.nodes.map(({ id, type, position, data }) => ({ id, type, position: { x: Math.round(position.x), y: Math.round(position.y) }, data: structuredClone(data) })),
+      edges: t.graph.edges.map(({ id, source, sourceHandle, target, targetHandle }) => ({ id, source, sourceHandle, target, targetHandle })),
+    },
+    sliders: t.sliders.map((sl) => ({ ...sl })),
+  };
+}
+
+/** the same channel? (same name and content: copying it again only brings it to the top) */
+const bagKey = (c: Pick<BagChannel, 'name' | 'track'>) => `${c.name}\u0000${JSON.stringify(c.track)}`;
+
 export interface SavedProject {
   id: string;
   name: string;
@@ -248,6 +283,14 @@ interface Library {
   setKitSort: (sort: 'newest' | 'favorites') => void;
   /** add kits from a file; names that already exist get a number; returns how many */
   importKits: (kits: SavedKit[]) => number;
+  /** the channel bag, newest first */
+  bag: BagChannel[];
+  /** copy channels into the bag (as one batch); returns how many */
+  bagChannels: (tracks: Track[], groups: { id: string; name: string }[], from: string) => number;
+  /** take channels out of the bag; returns a way to put them back */
+  removeFromBag: (ids: string[]) => () => void;
+  /** empty the bag; returns a way to fill it again */
+  clearBag: () => () => void;
   saveFunction: (fn: SavedFunction) => void;
   deleteFunction: (id: string) => void;
   /** add functions from a file; names that already exist get a number; returns how many */
@@ -304,6 +347,36 @@ export const useLibrary = create<Library>()(
         set((s) => ({ kits: [...s.kits, ...added] }));
         return added.length;
       },
+      bag: [],
+      bagChannels: (tracks, groups, from) => {
+        if (!tracks.length) return 0;
+        const batch = uid('batch');
+        const now = Date.now();
+        const added: BagChannel[] = tracks.map((t, i) => ({
+          id: uid('bag'),
+          name: t.name,
+          color: t.color,
+          // in the list's order, newest first: the first copied channel at the top of its batch
+          savedAt: now + tracks.length - i,
+          batch,
+          groupName: groups.find((g) => g.id === t.group)?.name,
+          from,
+          track: templateOf(t),
+        }));
+        const again = new Set(added.map(bagKey));
+        set((s) => ({ bag: [...added, ...s.bag.filter((c) => !again.has(bagKey(c)))] }));
+        return added.length;
+      },
+      removeFromBag: (ids) => {
+        const before = get().bag;
+        set({ bag: before.filter((c) => !ids.includes(c.id)) });
+        return () => set((s) => ({ bag: [...before.filter((c) => ids.includes(c.id) && !s.bag.some((x) => x.id === c.id)), ...s.bag].sort((a, b) => b.savedAt - a.savedAt) }));
+      },
+      clearBag: () => {
+        const before = get().bag;
+        set({ bag: [] });
+        return () => set((s) => ({ bag: [...s.bag, ...before.filter((c) => !s.bag.some((x) => x.id === c.id))].sort((a, b) => b.savedAt - a.savedAt) }));
+      },
       // saving under an existing name replaces it
       saveFunction: (fn) => set((s) => ({ functions: [...s.functions.filter((f) => f.name !== fn.name), fn] })),
       deleteFunction: (id) => set((s) => ({ functions: s.functions.filter((f) => f.id !== id) })),
@@ -357,6 +430,7 @@ export const useLibrary = create<Library>()(
           favKits: p?.favKits ?? [],
           hiddenKits: p?.hiddenKits ?? [],
           kitSort: p?.kitSort === 'favorites' ? 'favorites' : 'newest',
+          bag: (p?.bag ?? []).filter((c) => c?.track && Array.isArray(c.track.graph?.nodes)).map((c) => ({ ...c, track: { ...TRACK_DEFAULTS, ...c.track, sliders: c.track.sliders ?? [] } })),
           functions: (p?.functions ?? []).map(({ sliders, ...f }) => ({ ...f, track: { ...TRACK_DEFAULTS, ...f.track, sliders: f.track.sliders ?? sliders ?? [] } })),
           projects: (p?.projects ?? []).map((sp) => ({ ...sp, project: normalizeProject(sp.project) })),
         };
