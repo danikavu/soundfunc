@@ -42,6 +42,8 @@ interface State {
   setShowFunction: (open: boolean) => void;
   /** randomizer dial: 0 harmonious → 1 experimental */
   chaos: number;
+  /** Mutate changes formulas' shape (new terms, functions, picks let go), not only their numbers */
+  morph: boolean;
   past: Project[];
   future: Project[];
 
@@ -156,6 +158,7 @@ interface State {
   toggleTheme: () => void;
   setPlaying: (on: boolean) => void;
   setChaos: (chaos: number) => void;
+  setMorph: (morph: boolean) => void;
   /** mutate the selected track (or tracks), or every track plus the harmony; one undo step */
   mutate: (scope: 'track' | 'garden') => Promise<{ tracks: number; tried: number; locked: number }>;
   checkpoint: () => void;
@@ -202,6 +205,7 @@ export const useStore = create<State>()(
         theme: 'light',
         playing: false,
         chaos: DEFAULT_CHAOS,
+        morph: false,
         showFunction: false,
         setShowFunction: (showFunction) => set({ showFunction }),
         past: [],
@@ -512,11 +516,11 @@ export const useStore = create<State>()(
         },
         mutateNode: (trackId, nodeId) =>
           queued(async () => {
-            const { project, chaos } = get();
+            const { project, chaos, morph } = get();
             const t = project.tracks.find((x) => x.id === trackId);
             if (!t || t.locked) return false;
             const seed = (Date.now() ^ Math.floor(Math.random() * 1e9)) >>> 0;
-            const [r] = await runJobs([{ kind: 'node', track: t, song: project.song, nodeId, chaos, seed }]);
+            const [r] = await runJobs([{ kind: 'node', track: t, song: project.song, nodeId, chaos, seed, morph }]);
             // edited while it was worked out: the edit stands
             if (!r.track || get().project.tracks.find((x) => x.id === trackId) !== t) return false;
             commit(mapTrack(trackId, () => r.track!));
@@ -623,9 +627,10 @@ export const useStore = create<State>()(
         resetProject: () => get().loadProject(defaultProject()),
         setPlaying: (playing) => set({ playing }),
         setChaos: (chaos) => set({ chaos }),
+        setMorph: (morph) => set({ morph }),
         mutate: (scope) =>
           queued(async () => {
-            const { project, chaos } = get();
+            const { project, chaos, morph } = get();
             const seed = (Date.now() ^ Math.floor(Math.random() * 1e9)) >>> 0;
             const targets = pickedIds(get());
             let song = project.song;
@@ -637,7 +642,7 @@ export const useStore = create<State>()(
               return !t.locked;
             });
             // each channel's candidates are tried in a worker, several channels at once; the page stays live meanwhile
-            const results = await runJobs(picked.map((t) => ({ kind: 'track', track: t, song, chaos, seed: seed + project.tracks.indexOf(t) * 7919 })));
+            const results = await runJobs(picked.map((t) => ({ kind: 'track', track: t, song, chaos, seed: seed + project.tracks.indexOf(t) * 7919, morph })));
             const found = new Map(picked.map((t, i) => [t.id, { from: t, to: results[i].track }]));
             const tried = results.reduce((n, r) => n + r.tried, 0);
             let changed = 0;
@@ -686,7 +691,7 @@ export const useStore = create<State>()(
         const p = persisted as Partial<State> | undefined;
         return { ...current, ...p, project: p?.project ? normalizeProject(p.project) : current.project };
       },
-      partialize: (s) => ({ project: s.project, selectedTrackId: s.selectedTrackId, theme: s.theme, chaos: s.chaos, currentProjectId: s.currentProjectId }),
+      partialize: (s) => ({ project: s.project, selectedTrackId: s.selectedTrackId, theme: s.theme, chaos: s.chaos, morph: s.morph, currentProjectId: s.currentProjectId }),
     },
   ),
 );

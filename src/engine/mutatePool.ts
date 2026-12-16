@@ -7,8 +7,8 @@ import { mutateOneNode, mutateTrack } from './mutate';
 import type { Song, Track } from './project';
 
 export type MutateJob =
-  | { kind: 'track'; track: Track; song: Song; chaos: number; seed: number }
-  | { kind: 'node'; track: Track; song: Song; nodeId: string; chaos: number; seed: number };
+  | { kind: 'track'; track: Track; song: Song; chaos: number; seed: number; morph?: boolean }
+  | { kind: 'node'; track: Track; song: Song; nodeId: string; chaos: number; seed: number; morph?: boolean };
 
 /** what a job found: the new channel, or null when nothing better than what it had */
 export interface MutateOutcome {
@@ -17,7 +17,7 @@ export interface MutateOutcome {
 }
 
 export function runJob(job: MutateJob): MutateOutcome {
-  const r = job.kind === 'track' ? mutateTrack(job.track, job.song, job.chaos, job.seed) : mutateOneNode(job.track, job.song, job.nodeId, job.chaos, job.seed);
+  const r = job.kind === 'track' ? mutateTrack(job.track, job.song, job.chaos, job.seed, 40, job.morph) : mutateOneNode(job.track, job.song, job.nodeId, job.chaos, job.seed, 30, job.morph);
   return { track: r.track === job.track ? null : r.track, tried: r.tried };
 }
 
