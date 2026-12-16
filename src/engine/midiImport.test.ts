@@ -310,6 +310,21 @@ describe('MIDI → functions', () => {
     expect(bare.channels.filter((c) => c.kind !== 'drums').map((c) => c.template.name)).toEqual(['C4', 'E4', 'G4', 'C5']);
   });
 
+  it('stacked copies of a note (the same note at the same moment) are one note, not a roll', () => {
+    // one track, note 36 struck three times at once, then 38 alone: a file with a clip stacked on itself
+    const on = (m: number, v: number) => [0x00, 0x90, m, v];
+    const ev = [...on(36, 90), ...on(36, 100), ...on(36, 80), 0x83, 0x60, 0x80, 36, 0, 0x00, 0x80, 36, 0, 0x00, 0x80, 36, 0, ...on(38, 70), 0x83, 0x60, 0x80, 38, 0, 0x00, 0xff, 0x2f, 0x00];
+    const bytes = new Uint8Array([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xe0, 0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, ev.length, ...ev]);
+    const f = parseMidi(bytes);
+    expect(f.parts[0].notes.map((n) => [n.beat, n.midi, n.vel])).toEqual([
+      [0, 36, 100],
+      [1, 38, 70],
+    ]);
+    const r = midiToFunctions(f, { ...IMPORT_DEFAULTS, split: 'notes' });
+    for (const c of r.channels) expect(c.formulas.ratchet, c.template.name).toBeUndefined();
+    expect(r.channels.every((c) => c.formulas.pitch === undefined)).toBe(true);
+  });
+
   it('One channel: the whole file as one — a band as one chord channel, a drum file as one drum channel', () => {
     const band = midiToFunctions(parseMidi(kitMidi('afterhours')), { ...IMPORT_DEFAULTS, split: 'one' });
     expect(band.channels).toHaveLength(1);

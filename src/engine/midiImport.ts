@@ -176,6 +176,20 @@ export function parseMidi(bytes: Uint8Array): MidiFileData {
   for (const [key, g] of groups) {
     if (programs.has(key)) g.program = programs.get(key)!;
     g.notes.sort((a, b) => a.beat - b.beat || a.midi - b.midi);
+    // the same note struck again at the same moment (files with stacked copies of a clip) is one note —
+    // not a roll: keep the loudest, held as long as the longest
+    const last = new Map<number, MidiNote>();
+    const tol = 2 / ppq;
+    g.notes = g.notes.filter((n) => {
+      const p = last.get(n.midi);
+      if (p && n.beat - p.beat <= tol) {
+        p.vel = Math.max(p.vel, n.vel);
+        p.end = Math.max(p.end, n.end);
+        return false;
+      }
+      last.set(n.midi, n);
+      return true;
+    });
   }
   const parts = [...groups.values()].filter((g) => g.notes.length);
   // a part with no name of its own: its instrument's
@@ -1036,7 +1050,9 @@ function convert(whole: MidiFileData, opts: ImportOptions, fileName: string, not
           rat[s] = c.ratchet;
         }
         if (opts.feel === 'grid') tidy(vel);
-        // rests hold the last tuning, so the list stays short
+        // rests hold the last tuning (those before the first hit, the first hit's), so the list stays short
+        const first = vel.findIndex((v) => v > 0);
+        for (let s = 0; s < first; s++) tune[s] = tune[first];
         for (let s = 1; s < n; s++) if (!vel[s]) tune[s] = tune[s - 1];
         const gate = vel.map((v) => (v > 0 ? 1 : 0));
         // modelled feel: the loop is as long as the rhythm, not as long as the dynamics never repeat
