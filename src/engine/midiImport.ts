@@ -15,7 +15,7 @@
  */
 import { NODE_DEFS, type GEdge, type GNode, type NodeData } from './graph';
 import { euclid, seqWidth } from './expr';
-import { chordTones, degreeToMidi, midiToDegree, SCALES, spellDegree } from './music';
+import { chordTones, degreeToMidi, midiToDegree, midiToName, SCALES, spellDegree } from './music';
 import { BEATS_PER_BAR, CHANNEL_COLORS, type DrumVoice, type Song, type Track, type Waveform } from './project';
 import type { SynthParams } from './synth';
 import { WAVE_VOICES } from './timbre';
@@ -699,8 +699,8 @@ const GM_DRUMS: Record<number, { voice: DrumVoice; name: string; tune?: number; 
   60: { voice: 'tom', name: 'Bongos', tune: 14 }, 61: { voice: 'tom', name: 'Bongos', tune: 10 },
   62: { voice: 'tom', name: 'Congas', tune: 9 }, 63: { voice: 'tom', name: 'Congas', tune: 7 }, 64: { voice: 'tom', name: 'Congas', tune: 3 },
 };
-/** the channel a GM drum note goes to on import (Kick, Snare, Hats, Toms…) */
-export const drumChannelName = (midi: number) => drumOf(midi).name;
+/** the channel a GM drum note goes to on import (Kick, Snare, Hats, Toms…); split by note, each note's own (Kick C2) */
+export const drumChannelName = (midi: number, split?: Split) => (split === 'notes' ? `${drumOf(midi).name} ${midiToName(midi)}` : drumOf(midi).name);
 const drumOf = (midi: number) => GM_DRUMS[midi] ?? { voice: (midi < 41 ? 'kick' : midi < 60 ? 'hat' : 'tom') as DrumVoice, name: 'Percussion', tune: midi < 60 ? 0 : (midi - 60) / 2 };
 
 /** a GM program onto a voice */
@@ -772,7 +772,14 @@ export interface ImportOptions {
   exact: boolean;
   /** packed lists: long whole-number lists as seq() digits (with a few steps patched) when that is shorter than pick */
   pack?: boolean;
+  /**
+   * How the file becomes channels. `parts` (the default): each part its own channel(s), drums one per
+   * voice. `one`: the whole file as one channel. `notes`: every note number its own drum channel —
+   * for drum-rack files, where each pad is a note.
+   */
+  split?: Split;
 }
+export type Split = 'parts' | 'one' | 'notes';
 export const IMPORT_DEFAULTS: ImportOptions = { feel: 'functions', harmony: true, exact: true };
 
 export type Role = 'drums' | 'bass' | 'chords' | 'lead';
@@ -847,18 +854,31 @@ function convert(whole: MidiFileData, opts: ImportOptions, fileName: string): Im
   const z = byBeat ? Math.max(a + 0.25, Math.min(fileBeats, opts.toBeat!)) : toBar * BEATS_PER_BAR;
   const ranged = byBeat || opts.from !== undefined || opts.to !== undefined;
   const from = Math.floor(a / BEATS_PER_BAR);
+  const split = opts.split ?? 'parts';
+  const single = split === 'one';
   // each part keeps its place in the whole file — its colour in the preview
   const partIndex = new Map<MidiPart, number>();
-  const file: MidiFileData = {
-    ...whole,
-    parts: whole.parts
-      .map((p, i) => {
-        const cut = { ...p, notes: p.notes.filter((n) => n.beat >= a - 1e-6 && n.beat < z - 1e-6).map((n) => ({ ...n, beat: n.beat - a, end: Math.min(n.end, z) - a })) };
-        partIndex.set(cut, i);
-        return cut;
-      })
-      .filter((p) => p.notes.length),
-  };
+  let parts = whole.parts
+    .map((p, i) => {
+      // every note its own channel: every part is read as drums, a channel per note number
+      const cut = { ...p, channel: split === 'notes' ? 9 : p.channel, notes: p.notes.filter((n) => n.beat >= a - 1e-6 && n.beat < z - 1e-6).map((n) => ({ ...n, beat: n.beat - a, end: Math.min(n.end, z) - a })) };
+      partIndex.set(cut, i);
+      return cut;
+    })
+    .filter((p) => p.notes.length);
+  if (single && parts.length) {
+    // one channel: every part's notes as one part — drums only when the file is all drums
+    const drums = parts.every((p) => p.channel === 9);
+    const one: MidiPart = {
+      name: parts.length === 1 ? parts[0].name : whole.name || fileName.replace(/\.midi?$/i, '') || parts[0].name,
+      channel: drums ? 9 : parts.find((p) => p.channel !== 9)!.channel,
+      program: parts.find((p) => p.channel !== 9 && p.program !== null)?.program ?? null,
+      notes: parts.flatMap((p) => p.notes).sort((x, y) => x.beat - y.beat || x.midi - y.midi),
+    };
+    partIndex.set(one, partIndex.get(parts[0]) ?? 0);
+    parts = [one];
+  }
+  const file: MidiFileData = { ...whole, parts };
   const keepFeel = opts.feel !== 'grid';
   const modelled = opts.feel === 'functions';
   const melodicNotes = file.parts.filter((p) => p.channel !== 9).flatMap((p) => p.notes);
@@ -866,7 +886,8 @@ function convert(whole: MidiFileData, opts: ImportOptions, fileName: string): Im
   const keyNotes = whole.parts.filter((p) => p.channel !== 9).flatMap((p) => p.notes);
   const key = findKey(keyNotes.length ? keyNotes : [{ beat: 0, end: 1, midi: 60, vel: 100 }], file.keySig);
   // smart chords keep a seven-note key (stray notes are bent into place instead)
-  const keepKey = !!opts.smartChords && SCALES[key.scale].steps.length === 7;
+  // (and so does one channel: its chords are found chord by chord too)
+  const keepKey = (!!opts.smartChords || single) && SCALES[key.scale].steps.length === 7;
   const bendStrays = keepKey && opts.exact;
   const exact = opts.exact && key.outside > 0.0005 && !keepKey;
   const scale = exact ? 'chromatic' : key.scale;
@@ -936,11 +957,18 @@ function convert(whole: MidiFileData, opts: ImportOptions, fileName: string): Im
     const pi = Math.max(0, partIndex.get(part) ?? 0);
     const color = partColor(pi);
     if (part.channel === 9) {
-      // drums: one channel per voice
+      // drums: one channel per voice — or per note number, or all in one
       const byVoice = new Map<string, MidiNote[]>();
+      // all in one: the voice of the note played most, the others tuned against it
+      let common = part.notes[0].midi;
+      if (single) {
+        const count = new Map<number, number>();
+        for (const x of part.notes) count.set(x.midi, (count.get(x.midi) ?? 0) + 1);
+        common = [...count].reduce((a, b) => (b[1] > a[1] ? b : a))[0];
+      }
       for (const note of part.notes) {
-        const d = drumOf(note.midi);
-        const k = `${d.voice}|${d.name}`;
+        const d = drumOf(single ? common : note.midi);
+        const k = `${d.voice}|${single ? part.name : drumChannelName(note.midi, split)}`;
         byVoice.set(k, [...(byVoice.get(k) ?? []), note]);
       }
       for (const [k, notes] of byVoice) {
@@ -950,7 +978,7 @@ function convert(whole: MidiFileData, opts: ImportOptions, fileName: string): Im
         for (const [s, c] of at) {
           const loud = c.notes.reduce((a, b) => (b.vel > a.vel ? b : a));
           vel[s] = Math.round((loud.vel / 127) * 100) / 100;
-          tune[s] = drumOf(loud.midi).tune ?? 0;
+          tune[s] = single ? loud.midi - common + (drumOf(common).tune ?? 0) : (drumOf(loud.midi).tune ?? 0);
           rat[s] = c.ratchet;
         }
         if (opts.feel === 'grid') tidy(vel);
@@ -996,9 +1024,10 @@ function convert(whole: MidiFileData, opts: ImportOptions, fileName: string): Im
         if (feel) {
           if (feel.shift) formulas.shift = feel.shift;
         } else if (shifts.slice(0, p).some((x) => x > 0.02)) formulas.shift = listFormula(shifts.slice(0, p).map((x) => Math.round(x * 100) / 100));
-        const synth = GM_DRUMS[notes[0].midi]?.synth;
+        const synth = GM_DRUMS[single ? common : notes[0].midi]?.synth;
         channels.push({
-          template: template(name, { ...base0(g, swing, p), waveform: voice, color, ...(synth ? { synth } : {}) }, formulas),
+          // a pad each: planted, each gets a colour of its own (one part's colour on every pad would read as one)
+          template: template(name, { ...base0(g, swing, p), waveform: voice, ...(split === 'notes' ? {} : { color }), ...(synth ? { synth } : {}) }, formulas),
           kind: 'drums',
           role: 'drums',
           part: pi,
@@ -1197,7 +1226,8 @@ function convert(whole: MidiFileData, opts: ImportOptions, fileName: string): Im
       });
     };
 
-    if (opts.smartChords && poly && steps.length === 7) {
+    // one channel of chords that don't all stack: chord by chord, so each keeps as many of its notes as it can
+    if ((opts.smartChords || (single && !asChords)) && poly && steps.length === 7) {
       // chord by chord: the largest stack of thirds (or fourths) in what was struck becomes the chord;
       // octave doublings, stray notes and what fits no stack go to small extra lines
       const chordCells = new Map<number, Cell>();
@@ -1249,8 +1279,9 @@ function convert(whole: MidiFileData, opts: ImportOptions, fileName: string): Im
         if (left.length) rest.set(s, { notes: left, ratchet: c.ratchet });
       }
       if (chordCells.size) emit(part.name, chordCells, 'chords');
-      // what no chord held: as few lines as there are notes at once, top down
-      const voices = Math.min(6, Math.max(0, ...[...rest.values()].map((r) => r.notes.length)));
+      // what no chord held: as few lines as there are notes at once, top down (one channel: left out)
+      if (single) for (const r of rest.values()) dropped += r.notes.length;
+      const voices = single ? 0 : Math.min(6, Math.max(0, ...[...rest.values()].map((r) => r.notes.length)));
       for (let v = 0; v < voices; v++) {
         const cells = new Map<number, Cell>();
         for (const [s, r] of rest) {
@@ -1272,8 +1303,8 @@ function convert(whole: MidiFileData, opts: ImportOptions, fileName: string): Im
       }
       emit(part.name, cells, asChords ? 'chords' : 'melody');
     } else {
-      // not stacked chords: one line per voice, top down
-      const voices = Math.min(6, Math.max(...groups.map(([, c]) => c.notes.length)));
+      // not stacked chords: one line per voice, top down (one channel: the top line)
+      const voices = single ? 1 : Math.min(6, Math.max(...groups.map(([, c]) => c.notes.length)));
       for (let v = 0; v < voices; v++) {
         const cells = new Map<number, Cell>();
         for (const [s, c] of groups) {
@@ -1283,7 +1314,7 @@ function convert(whole: MidiFileData, opts: ImportOptions, fileName: string): Im
           cells.set(s, { midi: note.midi, vel: note.vel, len: note.end - note.beat, ratchet: c.ratchet });
           if (v === voices - 1) dropped += Math.max(0, ms.length - voices);
         }
-        if (cells.size) emit(`${part.name} ${v + 1}`, cells, 'voice');
+        if (cells.size) emit(single ? part.name : `${part.name} ${v + 1}`, cells, single ? 'melody' : 'voice');
       }
     }
   }

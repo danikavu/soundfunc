@@ -252,6 +252,46 @@ describe('MIDI → functions', () => {
     expect(key(got)).toEqual(key(want));
   });
 
+  it('Every note a channel: a drum-rack file (one part, not on the drum channel) — a drum channel per pad, every hit back', () => {
+    const hit = (beat: number, midi: number, vel = 100) => ({ beat, end: beat + 0.1, midi, vel });
+    const notes = [0, 1, 2, 3].flatMap((b) => [hit(b, 36), hit(b + 0.5, 42, 80)]).concat([hit(1, 38), hit(3, 38), hit(3.5, 46, 70)]);
+    const file = { name: 'rack', bpm: 120, tempoChanges: 1, timeSig: [4, 4] as [number, number], keySig: null, parts: [{ name: 'Drum Rack', channel: 0, program: null, notes }] };
+    const parts = midiToFunctions(file, IMPORT_DEFAULTS);
+    expect(parts.channels.some((c) => c.kind === 'drums')).toBe(false); // by part: read as a melodic part
+    const r = midiToFunctions(file, { ...IMPORT_DEFAULTS, feel: 'exact', split: 'notes' });
+    expect(r.channels.map((c) => c.template.name)).toEqual(['Kick C2', 'Hats F#2', 'Snare D2', 'Open hat A#2']);
+    expect(r.channels.map((c) => c.template.waveform)).toEqual(['kick', 'hat', 'snare', 'openhat']);
+    expect(r.channels.every((c) => c.kind === 'drums')).toBe(true);
+    const song = { ...defaultProject().song, ...r.song };
+    const hits = r.channels.map((c, i) => {
+      const t = trackFromTemplate(c.template, c.template.name, i) as Track;
+      const len = patternBeats(t);
+      let n = 0;
+      for (let k = 0; k * len < 4 - 1e-9; k++) n += renderTrack(t, song, k, false).notes.filter((x) => k * len + x.beat < 4 - 1e-9).length;
+      return n;
+    });
+    expect(hits).toEqual([4, 4, 2, 1]);
+  });
+
+  it('One channel: the whole file as one — a band as one chord channel, a drum file as one drum channel', () => {
+    const band = midiToFunctions(parseMidi(kitMidi('afterhours')), { ...IMPORT_DEFAULTS, split: 'one' });
+    expect(band.channels).toHaveLength(1);
+    const drums = parseMidi(kitMidi('dustyfingers'));
+    const onlyDrums = { ...drums, parts: drums.parts.filter((p) => p.channel === 9) };
+    const one = midiToFunctions(onlyDrums, { ...IMPORT_DEFAULTS, feel: 'exact', split: 'one' });
+    expect(one.channels).toHaveLength(1);
+    expect(isDrum(one.channels[0].template.waveform as Waveform)).toBe(true);
+    // every sixteenth that had a hit still has one (drums struck together are one hit now), the others tuned against the one played most
+    const t = trackFromTemplate(one.channels[0].template, 'x', 0) as Track;
+    const song = { ...defaultProject().song, ...one.song };
+    const len = patternBeats(t), total = one.report.bars * 4;
+    let n = 0;
+    for (let k = 0; k * len < total - 1e-9; k++) n += renderTrack(t, song, k, false).notes.filter((x) => k * len + x.beat < total - 1e-9).length;
+    const steps = new Set(onlyDrums.parts.flatMap((p) => p.notes.map((x) => Math.round(x.beat * 4))));
+    expect(n).toBeGreaterThanOrEqual(steps.size);
+    expect(one.channels[0].formulas.pitch).toBeDefined();
+  });
+
   for (const id of ['sundaypocket', 'afterhours', 'aguadecoco']) {
     it(`Smart chords round-trips the ${id} kit note for note`, () => {
       const { out, want, errors } = rendered(kitMidi(id), { smartChords: true });
