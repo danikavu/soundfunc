@@ -39,7 +39,7 @@ export const TRACK_COMMENT = '% soundfunc-track ';
 /** SoundFunc functions a graphing calculator doesn't have: a formula that uses one is SoundFunc's */
 const OWN_FUNCTIONS = new Set(['pick', 'seq', 'tone', 'every', 'euclid', 'bits', 'bit', 'chance', 'rand', 'noise', 'wrap', 'fold', 'phase', 'decay', 'quant', 'bend', 'lorenz', 'thue', 'recaman', 'pidigit', 'collatz', 'logistic', 'band', 'bor', 'bxor']);
 /** SoundFunc's clocks besides plain time: a formula that reads one is SoundFunc's */
-const OWN_CLOCKS = new Set(['n', 'k', 'h', 'bar', 'beat', 'np', 'L', 'steps']);
+const OWN_CLOCKS = new Set(['n', 'k', 'h', 'bar', 'beat', 'np', 'nb', 'L', 'steps']);
 const CLOCKS = new Set([...OWN_CLOCKS, 't', 'x']);
 
 /** Read SoundFunc's own writing; null when the text is something else (a function from elsewhere). */

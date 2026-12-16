@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { PRESETS, defaultProject, trackFromPreset } from './presets';
 import { renderTrack, type Track } from './project';
 import { SCALES } from './music';
-import { WIGGLE_DEFAULT, wiggleAt } from './wiggle';
+import { WIGGLE_DEFAULT, wiggleAt, wiggleFormula } from './wiggle';
+import { compile } from './expr';
+import { ctxVars } from './graph';
 
 /** a channel of three notes — two short, one long, rests between — as a MIDI import writes them */
 function notes(patch: Partial<Track> = {}): Track {
@@ -69,5 +71,46 @@ describe('Wiggle: a glide that plays its notes as notes, the pitch dancing insid
     const shapes = new Set(Array.from({ length: 12 }, (_, seed) => [0.05, 0.1, 0.15, 0.2].map((b) => wiggleAt(mix, b, 1, seed).toFixed(2)).join()));
     expect(shapes.size).toBeGreaterThan(6);
     expect(wiggleAt(mix, 0.3, 1, 5)).toBe(wiggleAt(mix, 0.3, 1, 5));
+  });
+});
+
+describe('Wiggle, opened up', () => {
+  const sb = 0.25;
+  it('Rate counts per beat (free), per step (the grid) or per note (each note the same number of cycles)', () => {
+    const w = { shape: 'sine' as const, depth: 1, rate: 1, swell: 0 };
+    // a quarter of a cycle in: the sine at its top
+    expect(wiggleAt({ ...w, per: 'beat' }, 0.25, 4, 1, sb)).toBeCloseTo(1);
+    expect(wiggleAt({ ...w, per: 'step' }, sb / 4, 4, 1, sb)).toBeCloseTo(1);
+    expect(wiggleAt({ ...w, per: 'note' }, 1, 4, 1, sb)).toBeCloseTo(1);
+    expect(wiggleAt({ ...w, per: 'note' }, 0.25, 1, 1, sb)).toBeCloseTo(1);
+  });
+
+  it('Open as nodes writes the very same dance as a formula on bend (np, nb)', () => {
+    for (const shape of ['sine', 'zigzag', 'saw', 'square'] as const)
+      for (const per of ['beat', 'step', 'note'] as const) {
+        const w = { shape, depth: 2, rate: 2, per, swell: 0.5 };
+        const f = compile(wiggleFormula(w, sb), [...ctxVars]).fn;
+        for (const nb of [0.03, 0.11, 0.2, 0.37, 0.61]) {
+          const len = 0.75;
+          const want = wiggleAt(w, nb, len, 3, sb);
+          const got = f({ n: 0, x: 0, t: nb, k: 0, steps: 16, h: 0, bar: 0, L: 7, beat: nb, np: nb / len, nb });
+          expect(got, `${shape} ${per} @${nb}`).toBeCloseTo(want, 6);
+        }
+      }
+  });
+
+  it('Shape: Nodes — the dance is whatever is wired to bend, np running across each note', () => {
+    const t = notes({ playMode: 'glide', quantize: false, magnet: 0, wiggle: { shape: 'nodes', depth: 1, rate: 4, swell: 0 } });
+    const out = t.graph.nodes.find((n) => n.type === 'output')!;
+    // a fall over each note: 0 at its start, −3 at its end
+    const graph = { nodes: [...t.graph.nodes, { id: 'w', type: 'expr', position: { x: 0, y: 600 }, data: { formula: '-3 * np' } }], edges: [...t.graph.edges, { id: 'w-bend', source: 'w', sourceHandle: 'out', target: out.id, targetHandle: 'bend' }] };
+    const r = renderTrack({ ...t, graph }, song);
+    const { res, midi } = r.curve;
+    const base = renderTrack(notes(), song).notes;
+    // the long note (steps 8 … 14): from its pitch down to 3 below, evenly
+    const at = (u: number) => midi[Math.round(u * res)] - base[2].midi;
+    expect(at(8)).toBeCloseTo(0);
+    expect(at(11)).toBeCloseTo(-1.5, 1);
+    expect(at(13.9)).toBeLessThan(-2.8);
   });
 });

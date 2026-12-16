@@ -2218,3 +2218,22 @@ body,
   border-color: var(--edge);
   box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45);
 }
+
+/* Wiggle: the shape list with its Open as nodes key beside it, and the Nodes note */
+.wiggle-shape {
+  display: flex;
+  gap: var(--sp-2);
+  align-items: center;
+}
+.wiggle-shape > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+.wiggle-shape .btn {
+  white-space: nowrap;
+}
+.app aside.panel .wiggle-note {
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  margin: var(--sp-2) 0 0;
+}

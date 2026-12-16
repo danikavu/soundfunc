@@ -243,7 +243,7 @@ export const TRACK_FIELDS: Record<string, string> = {
   quantize: 'boolean — glide only: snap the slide to the scale (true) or slide freely (false).',
   magnet: 'number 0 … 1 — glide with quantize false: draws the slide smoothly to the scale’s notes (it lingers on each, never steps); 0 = free pitch, 0.6 a good pull. Ignored when quantize is true.',
   glide: 'seconds — glide only: portamento between steps.',
-  wiggle: "{ shape, depth, rate, swell } — glide only: play the notes as notes (each held its length at its velocity, rests silent) with the pitch dancing inside each: shape 'mix' (every note its own) | 'sine' | 'zigzag' | 'saw' | 'square' | 'drift'; depth semitones each way (0…12); rate cycles a beat (0.25…8); swell −1 (dies away) … 1 (grows in). Leave it out for a glide that follows the curve.",
+  wiggle: "{ shape, depth, rate, per, swell } — glide only: play the notes as notes (each held its length at its velocity, rests silent) with the pitch dancing inside each: shape 'mix' (every note its own) | 'sine' | 'zigzag' | 'saw' | 'square' | 'drift' | 'nodes' (the dance is whatever is wired to Note Out's bend — np runs 0 → 1 across each note, nb counts beats into it); depth semitones each way (0…12); rate cycles per `per`: 'beat' (free time, 0.25…8) | 'step' (the grid, 0.125…4) | 'note' (each note the same number of cycles, 0.5…16); swell −1 (dies away) … 1 (grows in). Leave it out for a glide that follows the curve.",
   sliders: '[{ name, value, min, max }] — named constants this channel’s formulas can read by name.',
   synth: 'object — changes to the voice’s patch (melodic) or to the drum (see “Sound design”). Only the keys you set change.',
   group: 'string — a group id in the project (leave it out in files).',

@@ -11,6 +11,7 @@ export const NODE_DOCS: Record<string, string> = {
   'step.k': 'k — the loop count: 0 the first time round, then 1, 2, 3… — use it to change each pass',
   'step.h': 'h — the chord the song’s Harmony is on right now, as a scale degree (0 = the key’s root)',
   'step.bar': 'bar — the bar number since the song began (4 beats per bar)',
+  'step.nb': 'nb — beats since the note started: a note’s own clock in time, so a vibrato or zigzag on bend (sin(tau * nb * 4)) restarts on every note at the same speed, however long the note',
   'step.np': 'np — note phase: 0 when a note starts, 1 when it ends. Wire it into a Curve’s phase and the curve plays once per note — scoops, falls, vibrato that restart on every note',
 
   'number.out': 'The number you set',

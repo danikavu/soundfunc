@@ -739,7 +739,7 @@ function readExpr(src: string, opts: ImportOptions, ctx: ReadContext): Ast {
 
 const DIV_NOTE = 'A product written without a sign was kept together under “/”: a/bc = a/(b·c), so n!/r!(n−r)! is n!/(r!(n−r)!). Write (a/b)c if you meant the other.';
 /** SoundFunc's own clocks: reading its writing, these keep their names */
-const NATIVE_VARS = new Set(['n', 'k', 'h', 't', 'x', 'L', 'steps', 'bar', 'beat', 'np']);
+const NATIVE_VARS = new Set(['n', 'k', 'h', 't', 'x', 'L', 'steps', 'bar', 'beat', 'np', 'nb']);
 const isComparison = (a: Ast) => a.k === 'bin' && ['<', '>', '<=', '>=', '==', '!=', '&&', '||'].includes(a.op);
 
 const MOD_SUM_NOTE = 'Infix “mod” was read as applying to everything before it in its group: a + b mod n = (a + b) mod n. Switch “mod reads” if you meant a + (b mod n).';

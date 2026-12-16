@@ -455,10 +455,10 @@ export function renderTrack(track: Track, song: Song, loop = 0, withTraces = tru
   /** a step's length in real beats — the grid's, stretched */
   const sb = track.stepBeats * stretchOf(track);
   /** clock for a (possibly fractional) step position u: the function's own time t, and the song's real beat */
-  const clock = (u: number, np = 0) => {
+  const clock = (u: number, np = 0, nb = 0) => {
     const t = u * track.stepBeats;
     const beat = loopBeat + u * sb;
-    return { n: Math.floor(u), x: u / track.steps, t, k: loop, steps: track.steps, h: harmonyAt(song, beat), bar: Math.floor(beat / BEATS_PER_BAR + 1e-9), L, beat, vars, np };
+    return { n: Math.floor(u), x: u / track.steps, t, k: loop, steps: track.steps, h: harmonyAt(song, beat), bar: Math.floor(beat / BEATS_PER_BAR + 1e-9), L, beat, vars, np, nb };
   };
   const { expression } = program;
   const expressive = !lite && (expression.bend || expression.pressure || expression.slide);
@@ -469,7 +469,7 @@ export function renderTrack(track: Track, song: Song, loop = 0, withTraces = tru
     for (let i = 0; i < count; i++) {
       // np runs 0 → 1 but never reaches it: shapes that repeat (fract) would wrap back to their start at the note's last instant
       const np = (i / (count - 1)) * (1 - 1e-9);
-      const o = program.run(clock(u0 + np * lenSteps, np));
+      const o = program.run(clock(u0 + np * lenSteps, np, np * lenSteps * sb));
       if (!o) break;
       e.at.push(np * lenSteps * sb);
       e.bend.push(clamp(o.bend, -48, 48));
@@ -552,21 +552,32 @@ export function renderTrack(track: Track, song: Song, loop = 0, withTraces = tru
     let on = -1;
     for (let i = 0; i < track.steps * res; i++) {
       const u = i / res;
-      // a glide is one long note: np is the phase within each step, and bend / pressure shape the slide itself
-      const out = program.run(clock(u, u - Math.floor(u)))!;
       if (wiggle) {
         while (on + 1 < held.length && held[on + 1].u0 <= u + 1e-9) on++;
         const h = on >= 0 && u < held[on].u1 ? held[on] : null;
+        // inside a held note, np runs 0 → 1 across the whole note: a formula on Note Out's bend is the dance
+        const out = program.run(clock(u, h ? Math.min(1 - 1e-9, (u - h.u0) / (h.u1 - h.u0)) : 0, h ? (u - h.u0) * sb : 0))!;
         curve.beat.push(u * sb);
         curve.raw.push(out.pitch);
         curve.slide?.push(clamp(out.slide, 0, 1));
         curve.velocity.push(h ? h.vel * (expression.pressure ? clamp(out.pressure, 0, 1) : 1) : 0);
         // in a rest the voice holds the last pitch, so the next note slides from there
         const base = h ?? held[on] ?? held[0];
-        const midi = base ? (h ? lockWiggle(h.midi + wiggleAt(wiggle, (u - h.u0) * sb, (h.u1 - h.u0) * sb, h.seed), lock, song.root, scaleSteps, track.magnet ?? 0) : base.midi) : limitPitch(valueToMidi(out.pitch, track.pitchMode, song.root, song.scale, track.octave, false), song.pitchRange ?? DEFAULT_PITCH_RANGE);
-        curve.midi.push(midi + (expression.bend ? clamp(out.bend, -48, 48) : 0));
+        if (!base) {
+          curve.midi.push(limitPitch(valueToMidi(out.pitch, track.pitchMode, song.root, song.scale, track.octave, false), song.pitchRange ?? DEFAULT_PITCH_RANGE));
+          continue;
+        }
+        if (!h) {
+          curve.midi.push(curve.midi.length ? curve.midi[curve.midi.length - 1] : base.midi);
+          continue;
+        }
+        // the dance: the built-in shape and the nodes' bend together — then Snap / Magnet / Free
+        const dance = wiggleAt(wiggle, (u - h.u0) * sb, (h.u1 - h.u0) * sb, h.seed, track.stepBeats * stretchOf(track)) + (expression.bend ? clamp(out.bend, -48, 48) : 0);
+        curve.midi.push(lockWiggle(h.midi + dance, lock, song.root, scaleSteps, track.magnet ?? 0));
         continue;
       }
+      // a glide is one long note: np is the phase within each step, and bend / pressure shape the slide itself
+      const out = program.run(clock(u, u - Math.floor(u), (u - Math.floor(u)) * sb))!;
       curve.beat.push(u * sb);
       curve.raw.push(out.pitch);
       curve.slide?.push(clamp(out.slide, 0, 1));

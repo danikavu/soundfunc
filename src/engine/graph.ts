@@ -23,6 +23,8 @@ export interface StepCtx {
   beat: number;
   /** note phase: 0 → 1 across the note that is sounding (0 at a step's start) — for per-note bends */
   np: number;
+  /** beats since the note that is sounding started (0 at a step's start) — a note's own clock, in time */
+  nb?: number;
   /** the song's sliders, by name */
   vars: Record<string, number>;
 }
@@ -163,7 +165,7 @@ export function parseList(src: string): number[] {
 }
 
 
-export const ctxVars = ['n', 'x', 't', 'k', 'steps', 'h', 'bar', 'L', 'beat', 'np'] as const;
+export const ctxVars = ['n', 'x', 't', 'k', 'steps', 'h', 'bar', 'L', 'beat', 'np', 'nb'] as const;
 
 export const NODE_DEFS: Record<string, NodeDef> = {
   step: {
@@ -181,9 +183,10 @@ export const NODE_DEFS: Record<string, NodeDef> = {
       { id: 'h', label: 'h chord' },
       { id: 'bar', label: 'bar' },
       { id: 'np', label: 'np note' },
+      { id: 'nb', label: 'nb note beats' },
     ],
     params: [],
-    build: () => (_i, c) => [c.n, c.x, c.t, c.k, c.h, c.bar, c.np ?? 0],
+    build: () => (_i, c) => [c.n, c.x, c.t, c.k, c.h, c.bar, c.np ?? 0, c.nb ?? 0],
   },
   number: {
     type: 'number',
@@ -219,6 +222,7 @@ export const NODE_DEFS: Record<string, NodeDef> = {
         for (const s of sliders) scope[s] = c.vars[s] ?? 0;
         scope.beat = c.beat;
         scope.np = c.np ?? 0;
+        scope.nb = c.nb ?? 0;
         scope.a = ins[0];
         scope.b = ins[1];
         scope.c = ins[2];
