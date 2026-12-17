@@ -81,6 +81,8 @@ export interface Track {
   timbre: string;
   /** Mutate (R / ⇧R) may change the custom wave too — off (locked) unless the user unlocks it */
   timbreUnlocked?: boolean;
+  /** Mutate may change the step length too: 'grid' picks note values (1/8, 1/16t…), 'any' any length; unset = locked */
+  stepsUnlocked?: 'grid' | 'any';
   volume: number;
   pan: number;
   attack: number;
