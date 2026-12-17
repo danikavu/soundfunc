@@ -9,7 +9,8 @@
 import { compile, tokenize } from './expr';
 import { ctxVars, formatCurve, inputLockedNodes, NODE_DEFS, parseCurve, upstreamOf, type GNode, type Graph, type NodeData } from './graph';
 import { chordTones, PROGRESSIONS, SCALES } from './music';
-import { isDrum, renderTrack, type Slider, type Song, type Track, type TrackRender } from './project';
+import { isDrum, renderTrack, songGridLength, type Slider, type Song, type Track, type TrackRender } from './project';
+import { applyGrid, gridOf, STEP_GROUPS, type Grid } from './steps';
 import { TIMBRE_VARS, timbreSamples } from './timbre';
 import { morphFormula } from './morph';
 
@@ -563,16 +564,50 @@ export function mutateTimbre(src: string, chaos: number, seed = Date.now(), trie
   return null;
 }
 
+/** the note values a step may become at this chaos: straight always, then triplets, dotted, tuplets, irrational */
+const stepPool = (chaos: number) =>
+  STEP_GROUPS.filter((g) => g.title === 'Straight' || (g.title === 'Triplets' && chaos > 0.25) || (g.title === 'Dotted' && chaos > 0.45) || (g.title === 'Tuplets' && chaos > 0.65) || (g.title === 'Free' && chaos > 0.85))
+    .flatMap((g) => g.items.map((s) => s.beats))
+    .filter((b) => b >= 1 / 16 && b <= 4);
+
+/**
+ * A new step length for a channel whose steps are unlocked: 'grid' moves to another note value (near at
+ * Safe, anywhere at Wild), 'any' to any length around the current one. A fixed song keeps its length —
+ * the step count follows, as when you pick it by hand. Null: none this time.
+ */
+export function mutateSteps(track: Track, song: Song, chaos: number, rng: () => number, force = false): Grid | null {
+  if (!track.stepsUnlocked || (!force && rng() > 0.3 + chaos * 0.5)) return null;
+  const cur = track.stepBeats;
+  const reach = 1 + chaos * 3; // octaves away it may go
+  for (let tries = 0; tries < 12; tries++) {
+    let next: number;
+    if (track.stepsUnlocked === 'grid') {
+      const pool = stepPool(chaos).filter((b) => Math.abs(b - cur) > 1e-6 && Math.abs(Math.log2(b / cur)) <= reach);
+      if (!pool.length) return null;
+      next = pool[Math.floor(rng() * pool.length)];
+    } else {
+      next = Math.min(4, Math.max(1 / 16, cur * 2 ** ((rng() * 2 - 1) * (0.4 + chaos * 2.2))));
+      next = Number(next.toFixed(4));
+    }
+    const g = applyGrid(gridOf(track), { stepBeats: next }, songGridLength(song));
+    if (Math.abs(g.stepBeats - cur) / cur > 0.03) return g;
+  }
+  return null;
+}
+
 export function mutateTrack(track: Track, song: Song, chaos: number, seed = Date.now(), candidates = 40, morph = false): MutationResult {
   const opts: MutateOpts = { morph, sliders: track.sliders };
   const rng = mulberry32(seed);
   const orig = renderTrack(track, song, 0, false, true);
+  // an unlocked step length moves once per mutation; every candidate tries its math on the new grid
+  const grid = mutateSteps(track, song, chaos, rng);
+  const base: Track = grid ? { ...track, ...grid } : track;
   let best: MutationResult = { track, score: -Infinity, tried: 0 };
   for (let i = 0; i < candidates; i++) {
     // experimental mode sometimes compounds two mutations
     let graph = mutateGraph(track.graph, chaos, rng, opts);
     if (chaos > 0.6 && rng() < chaos - 0.4) graph = mutateGraph(graph, chaos, rng, opts);
-    const cand: Track = { ...track, graph };
+    const cand: Track = { ...base, graph };
     // the custom wave is locked unless the user unlocked it (the Sound tab's own Mutate wave changes it on its own)
     if (track.waveform === 'custom' && track.timbreUnlocked && rng() < 0.2 + chaos * 0.4) cand.timbre = mutateFormula(track.timbre, chaos, rng, TIMBRE_VARS);
     const score = musicalScore(renderTrack(cand, song, 0, false, true), orig, track, song, chaos);
@@ -581,7 +616,8 @@ export function mutateTrack(track: Track, song: Song, chaos: number, seed = Date
     if (score + jitter > best.score) best = { track: cand, score: score + jitter, tried: i + 1 };
   }
   best.tried = candidates;
-  return best.score === -Infinity ? { track, score: -Infinity, tried: candidates } : best;
+  if (best.score === -Infinity) return grid ? { track: base, score: 0, tried: candidates } : { track, score: -Infinity, tried: candidates };
+  return best;
 }
 
 /**
