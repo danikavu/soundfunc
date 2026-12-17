@@ -9,8 +9,9 @@
 import { compile, tokenize } from './expr';
 import { ctxVars, formatCurve, inputLockedNodes, NODE_DEFS, parseCurve, upstreamOf, type GNode, type Graph, type NodeData } from './graph';
 import { chordTones, PROGRESSIONS, SCALES } from './music';
-import { isDrum, renderTrack, type Song, type Track, type TrackRender } from './project';
+import { isDrum, renderTrack, type Slider, type Song, type Track, type TrackRender } from './project';
 import { TIMBRE_VARS, timbreSamples } from './timbre';
+import { morphFormula } from './morph';
 
 // ---------- seeded randomness ----------
 
@@ -308,7 +309,17 @@ function mutatePattern(src: string, chaos: number, rng: Rng): string {
   return chars.join('');
 }
 
-export function mutateNodeData(node: GNode, chaos: number, rng: Rng, onPitchPath: boolean): NodeData {
+/**
+ * How a mutation may go beyond the dial. `morph`: formulas change shape (new terms, functions wrapped
+ * round parts, picks let go) instead of only their numbers; `sliders`: the channel's, which its
+ * formulas may read.
+ */
+export interface MutateOpts {
+  morph?: boolean;
+  sliders?: readonly Slider[];
+}
+
+export function mutateNodeData(node: GNode, chaos: number, rng: Rng, onPitchPath: boolean, opts: MutateOpts = {}): NodeData {
   const d = { ...node.data };
   const p = (base: number) => rng() < base + chaos * 0.4;
   switch (node.type) {
@@ -380,9 +391,15 @@ export function mutateNodeData(node: GNode, chaos: number, rng: Rng, onPitchPath
       if (p(0.08)) d.repeats = clamp(Number(d.repeats ?? 1) + pick(rng, [-1, 1]), 1, 8);
       break;
     }
-    case 'expr':
-      d.formula = mutateFormula(String(d.formula), chaos, rng, FORMULA_VARS, onPitchPath);
+    case 'expr': {
+      // the channel's sliders are names a formula may read, as much as n or x
+      const sliders = opts.sliders ?? [];
+      const vars = [...FORMULA_VARS, ...sliders.map((sl) => sl.name)];
+      d.formula = opts.morph
+        ? morphFormula(String(d.formula), chaos, rng, vars, Object.fromEntries(sliders.map((sl) => [sl.name, sl.value])))
+        : mutateFormula(String(d.formula), chaos, rng, vars, onPitchPath);
       break;
+    }
     case 'compare':
       if (p(0.05)) d.op = pick(rng, ['<', '<=', '>', '>=']);
       if (p(0.3)) d.b = mutateNumber(Number(d.b ?? 0), chaos, rng);
@@ -401,17 +418,20 @@ function pitchPath(graph: Graph): Set<string> {
   return out ? upstreamOf(graph, out.id, 'pitch') : new Set();
 }
 
-function mutateGraph(graph: Graph, chaos: number, rng: Rng): Graph {
+function mutateGraph(graph: Graph, chaos: number, rng: Rng, opts: MutateOpts = {}): Graph {
   const onPitch = pitchPath(graph);
   const held = inputLockedNodes(graph);
   const mutable = graph.nodes.filter((n) => !n.data.locked && !held.has(n.id) && NODE_DEFS[n.type]?.params.length);
   // touch only some nodes so the result stays recognisable; more with more chaos
   const share = 0.35 + chaos * 0.55;
   const chosen = new Set(mutable.filter(() => rng() < share).map((n) => n.id));
+  // Morph is about formulas: one of them always changes shape
+  const formulas = mutable.filter((n) => n.type === 'expr');
+  if (opts.morph && formulas.length && !formulas.some((n) => chosen.has(n.id))) chosen.add(pick(rng, formulas).id);
   if (!chosen.size && mutable.length) chosen.add(pick(rng, mutable).id);
   return {
     ...graph,
-    nodes: graph.nodes.map((n) => (chosen.has(n.id) ? { ...n, data: mutateNodeData(n, chaos, rng, onPitch.has(n.id)) } : n)),
+    nodes: graph.nodes.map((n) => (chosen.has(n.id) ? { ...n, data: mutateNodeData(n, chaos, rng, onPitch.has(n.id), opts) } : n)),
   };
 }
 
@@ -543,14 +563,15 @@ export function mutateTimbre(src: string, chaos: number, seed = Date.now(), trie
   return null;
 }
 
-export function mutateTrack(track: Track, song: Song, chaos: number, seed = Date.now(), candidates = 40): MutationResult {
+export function mutateTrack(track: Track, song: Song, chaos: number, seed = Date.now(), candidates = 40, morph = false): MutationResult {
+  const opts: MutateOpts = { morph, sliders: track.sliders };
   const rng = mulberry32(seed);
   const orig = renderTrack(track, song, 0, false, true);
   let best: MutationResult = { track, score: -Infinity, tried: 0 };
   for (let i = 0; i < candidates; i++) {
     // experimental mode sometimes compounds two mutations
-    let graph = mutateGraph(track.graph, chaos, rng);
-    if (chaos > 0.6 && rng() < chaos - 0.4) graph = mutateGraph(graph, chaos, rng);
+    let graph = mutateGraph(track.graph, chaos, rng, opts);
+    if (chaos > 0.6 && rng() < chaos - 0.4) graph = mutateGraph(graph, chaos, rng, opts);
     const cand: Track = { ...track, graph };
     // the custom wave is locked unless the user unlocked it (the Sound tab's own Mutate wave changes it on its own)
     if (track.waveform === 'custom' && track.timbreUnlocked && rng() < 0.2 + chaos * 0.4) cand.timbre = mutateFormula(track.timbre, chaos, rng, TIMBRE_VARS);
@@ -567,7 +588,8 @@ export function mutateTrack(track: Track, song: Song, chaos: number, seed = Date
  * Mutate one node only, by the same dial: try candidates for its settings and keep the
  * most musical. A node that doesn't reach the sound (yet) still gets a fresh roll.
  */
-export function mutateOneNode(track: Track, song: Song, nodeId: string, chaos: number, seed = Date.now(), candidates = 30): MutationResult {
+export function mutateOneNode(track: Track, song: Song, nodeId: string, chaos: number, seed = Date.now(), candidates = 30, morph = false): MutationResult {
+  const opts: MutateOpts = { morph, sliders: track.sliders };
   const node = track.graph.nodes.find((n) => n.id === nodeId);
   if (!node || !NODE_DEFS[node.type]?.params.length || node.data.locked || inputLockedNodes(track.graph).has(nodeId)) return { track, score: -Infinity, tried: 0 };
   const rng = mulberry32(seed);
@@ -577,7 +599,7 @@ export function mutateOneNode(track: Track, song: Song, nodeId: string, chaos: n
   let best: MutationResult = { track, score: -Infinity, tried: candidates };
   let fallback: Track | null = null;
   for (let i = 0; i < candidates; i++) {
-    const data = mutateNodeData(node, chaos, rng, onPitch);
+    const data = mutateNodeData(node, chaos, rng, onPitch, opts);
     if (JSON.stringify(data) === same) continue;
     const cand: Track = { ...track, graph: { ...track.graph, nodes: track.graph.nodes.map((n) => (n.id === nodeId ? { ...n, data } : n)) } };
     const r = renderTrack(cand, song, 0, false, true);

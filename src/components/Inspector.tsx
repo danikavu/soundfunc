@@ -18,6 +18,10 @@ import { BEND_RANGES } from '../engine/midi';
 import { FormulaEditor } from './FormulaEditor';
 import { Dropdown } from './Dropdown';
 import { MAGNET_DEFAULT, pitchLockOf, pitchLockPatch, type PitchLock } from '../engine/pitchLock';
+import { WIGGLE_DEFAULT, WIGGLE_SHAPES, WIGGLE_UNITS, wiggleFormula, type Wiggle, type WiggleUnit } from '../engine/wiggle';
+import { NODE_DEFS, type GNode, type Graph } from '../engine/graph';
+import { freeSpot } from '../engine/graphEdit';
+import { nodeHeight, uid } from '../engine/presets';
 import { MAX_STEPS, shortBeats, stepLabel } from '../engine/steps';
 
 type Tab = 'channel' | 'sound' | 'notes' | 'guide';
@@ -904,6 +908,7 @@ function ChannelTab() {
                 />
               )}
               <Slider label="Portamento" value={track.glide} min={0} max={0.5} format={(v) => `${Math.round(v * 1000)}ms`} onChange={(g) => alike({ glide: g })} reset={TRACK_DEFAULTS.glide} />
+              <WiggleControls track={track} alike={alike} />
             </>
           )}
         </>
@@ -1161,5 +1166,123 @@ export function Inspector() {
       {track && (tab === 'channel' || tab === 'sound') && <PickedNote />}
       {tab === 'guide' ? <GuideTab /> : !track ? <p className="empty">No channel selected.</p> : tab === 'channel' ? <ChannelTab /> : tab === 'sound' ? <SoundTab /> : <NotesTab />}
     </aside>
+  );
+}
+
+/** Rate's range in each unit: cycles a beat, a step, a note */
+const RATE_RANGE: Record<WiggleUnit, [number, number, number]> = { beat: [0.25, 8, 4], step: [0.125, 4, 1], note: [0.5, 16, 2] };
+
+/** a Formula node on Note Out's bend: the wiggle written out, to edit freely */
+function withBendFormula(g: Graph, formula: string): Graph | null {
+  const out = g.nodes.find((n) => n.type === 'output');
+  if (!out || g.edges.some((e) => e.target === out.id && e.targetHandle === 'bend')) return null;
+  const node: GNode = { id: uid('wiggle'), type: 'expr', position: { x: 0, y: 0 }, data: { ...NODE_DEFS.expr.defaults, formula } };
+  node.position = freeSpot(g.nodes, out.position.x - 320, out.position.y + 260, nodeHeight(node));
+  return { nodes: [...g.nodes, node], edges: [...g.edges, { id: `${node.id}.out-${out.id}.bend`, source: node.id, sourceHandle: 'out', target: out.id, targetHandle: 'bend' }] };
+}
+
+const bendWired = (t: Track) => {
+  const out = t.graph.nodes.find((n) => n.type === 'output');
+  return !!out && t.graph.edges.some((e) => e.target === out.id && e.targetHandle === 'bend');
+};
+
+/**
+ * Wiggle (glide only): the notes played as notes — each held its own length at its own velocity — with
+ * the pitch dancing inside each one: a built-in shape, or your own math on Note Out's bend (Nodes).
+ * Snap / Magnet / Free above shape the dance too: Snap makes it a trill.
+ */
+function WiggleControls({ track, alike }: { track: Track; alike: (patch: Partial<Track>) => void }) {
+  const w = track.wiggle;
+  const picked = usePicked();
+  const set = (patch: Partial<Wiggle>) => alike({ wiggle: { ...(w ?? WIGGLE_DEFAULT), ...patch } });
+  const per = w?.per ?? 'beat';
+  const [lo, hi, dflt] = RATE_RANGE[per];
+  const wired = bendWired(track);
+  /** the dance as a Formula node on bend, on every selected glide channel that has none there yet; Shape becomes Nodes */
+  const toNodes = () => {
+    if (!w) return;
+    const st = useStore.getState();
+    const targets = (picked.length > 1 ? picked : [track]).filter((t) => t.playMode === 'glide' && !isDrum(t.waveform));
+    let made = 0;
+    for (const t of targets) {
+      const g = withBendFormula(t.graph, wiggleFormula({ ...w, ...(t.wiggle ?? {}), shape: (t.wiggle ?? w).shape }, t.stepBeats * stretchOf(t)));
+      if (g) (st.updateTrack(t.id, { graph: g }), made++);
+    }
+    set({ shape: 'nodes' });
+    window.dispatchEvent(new CustomEvent('sf-fit'));
+    toast(
+      made
+        ? `The wiggle is a Formula node on Note Out’s bend now${made > 1 ? ` on ${made} channels` : ''} — edit its math freely (np: 0 → 1 across the note, nb: beats into it). ⌘Z to undo`
+        : 'Note Out’s bend is already wired — Shape: Nodes plays whatever is there',
+    );
+  };
+  return (
+    <>
+      <div className="eyebrow eyebrow-info">
+        Wiggle
+        <Info>
+          Plays the channel’s notes as notes: each one is held for its own length at its own velocity, with rests between, like Notes mode. While a note sounds, its pitch dances around it. Shape: Sine is a vibrato, Zigzag a sharp
+          trill, Saw scoops, Square jumps between two pitches, Drift wanders, and Mix gives every note its own shape and direction. Nodes is your own math:
+          whatever is wired to Note Out’s bend, where np runs 0 → 1 across each note and nb counts the beats into it. Open as nodes writes the current
+          shape there as a formula to start from. Depth is how far (semitones each way). Rate is how fast, counted per beat (free time), per step (on
+          the grid) or per note (each note holds the same number of cycles). Swell grows the dance in over the note (+) or lets it die away (−). Snap
+          above turns the dance into scale notes (a trill), Magnet draws it to them, Free leaves it smooth. Off: the glide follows the curve, as before.
+        </Info>
+      </div>
+      <Seg<'off' | 'on'>
+        value={w ? 'on' : 'off'}
+        onChange={(v) => alike({ wiggle: v === 'on' ? { ...WIGGLE_DEFAULT } : undefined })}
+        options={[
+          { value: 'off', label: 'Off' },
+          { value: 'on', label: 'Notes + wiggle' },
+        ]}
+      />
+      {w && (
+        <>
+          <div className="wiggle-shape" style={{ marginTop: 8 }}>
+            <Dropdown
+              label="Wiggle shape"
+              value={WIGGLE_SHAPES.find((x) => x.value === w.shape)?.label ?? 'Mix'}
+              groups={[{ title: 'Shape', items: WIGGLE_SHAPES.map((x) => ({ key: x.value, label: x.label, hint: x.hint, selected: x.value === w.shape, onSelect: () => set({ shape: x.value }) })) }]}
+            />
+            {w.shape !== 'nodes' && (
+              <button className="btn small" onClick={toNodes} disabled={wired} title={wired ? 'Note Out’s bend is already wired: choose Shape → Nodes to dance by it' : 'Write this wiggle as a Formula node on Note Out’s bend, and switch Shape to Nodes — then change its math however you like'}>
+                <Icon name="send" size={11} /> Open as nodes
+              </button>
+            )}
+          </div>
+          {w.shape === 'nodes' ? (
+            <p className="muted wiggle-note">
+              {wired ? (
+                <>The dance is Note Out’s <b>bend</b>: write any math there — <code>np</code> runs 0 → 1 across each note, <code>nb</code> counts beats into it.</>
+              ) : (
+                <>Nothing is wired to Note Out’s <b>bend</b> yet: wire a formula there (<code>2 * sin(tau * nb * 4)</code>, using <code>np</code> / <code>nb</code>), or pick a shape and Open as nodes.</>
+              )}
+            </p>
+          ) : (
+            <>
+              <Slider label="Depth" value={w.depth} min={0} max={12} format={(v) => `±${Math.round(v * 10) / 10} st`} onChange={(depth) => set({ depth })} reset={WIGGLE_DEFAULT.depth} />
+              <Slider
+                label="Rate"
+                value={Math.min(hi, Math.max(lo, w.rate))}
+                min={lo}
+                max={hi}
+                format={(v) => `${Math.round(v * 100) / 100}${per === 'beat' ? '/beat' : per === 'step' ? '/step' : '/note'}`}
+                onChange={(rate) => set({ rate })}
+                reset={dflt}
+              />
+              <span title={WIGGLE_UNITS.find((u) => u.value === per)?.hint}>
+                <Seg<WiggleUnit>
+                  value={per}
+                  onChange={(next) => set({ per: next, rate: RATE_RANGE[next][2] })}
+                  options={WIGGLE_UNITS.map((u) => ({ value: u.value, label: u.label }))}
+                />
+              </span>
+              <Slider label="Swell" value={w.swell} min={-1} max={1} format={(v) => (Math.abs(v) < 0.005 ? 'even' : v > 0 ? `in ${Math.round(v * 100)}%` : `out ${Math.round(-v * 100)}%`)} onChange={(swell) => set({ swell })} reset={WIGGLE_DEFAULT.swell} />
+            </>
+          )}
+        </>
+      )}
+    </>
   );
 }

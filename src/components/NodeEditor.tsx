@@ -131,10 +131,10 @@ let inFlight = 0;
 export async function runMutate(scope: 'track' | 'garden') {
   // one running and one waiting is enough: holding R doesn't stack up a queue that plays out long after
   if (inFlight >= 2) return;
-  const { mutate, chaos } = useStore.getState();
+  const { mutate, chaos, morph } = useStore.getState();
   inFlight++;
   const r = await mutate(scope).finally(() => inFlight--);
-  const mood = chaos < 0.35 ? 'harmonious' : chaos < 0.7 ? 'adventurous' : 'experimental';
+  const mood = `${chaos < 0.35 ? 'harmonious' : chaos < 0.7 ? 'adventurous' : 'experimental'}${morph ? ' · morph' : ''}`;
   const skipped = scope === 'garden' && r.locked ? ` (${r.locked} locked left alone)` : '';
   toast(
     r.tracks
@@ -150,6 +150,8 @@ export async function runMutate(scope: 'track' | 'garden') {
 function Mutator() {
   const chaos = useStore((s) => s.chaos);
   const setChaos = useStore((s) => s.setChaos);
+  const morph = useStore((s) => s.morph);
+  const setMorph = useStore((s) => s.setMorph);
   const [scope, setScope] = useState<'track' | 'garden'>('track');
   return (
     <div className="mutator">
@@ -161,6 +163,18 @@ function Mutator() {
         <input type="range" min={0} max={1} step={0.01} value={chaos} onChange={(e) => setChaos(Number(e.target.value))} onDoubleClick={() => setChaos(DEFAULT_CHAOS)} aria-label="Harmonious to experimental" />
         <span>Wild</span>
       </label>
+      <button
+        className={`btn small mutate-morph ${morph ? 'on' : ''}`}
+        aria-pressed={morph}
+        onClick={() => setMorph(!morph)}
+        title={
+          morph
+            ? 'Morph is on: Mutate changes the shape of your formulas — new terms grow in, parts get wrapped in functions (fold, waves, sequences), picks are let go into curves. The dial sets how many changes and how wild. Click to go back to changing only the numbers'
+            : 'Morph: let Mutate change the shape of formulas, not just their numbers — grow new terms, wrap parts in functions, let picks go into curves. The dial sets how far'
+        }
+      >
+        Morph
+      </button>
       <Seg<'track' | 'garden'>
         value={scope}
         onChange={setScope}

@@ -55,6 +55,7 @@ Each channel loops over `steps` steps of `stepBeats` beats each (a beat is a qua
 | `L` | how many degrees the scale has per octave (7 for major, 5 for pentatonic) |
 | `beat` | beats since the song began (all loops counted) |
 | `np` | note phase: 0 when a note starts, 1 when it ends. Wire it into a Curve’s phase and the curve plays once per note — scoops, falls, vibrato that restart on every note |
+| `nb` | beats since the note started: a note’s own clock in time, so a vibrato or zigzag on bend (sin(tau * nb * 4)) restarts on every note at the same speed, however long the note |
 
 `n` and `x` restart every loop; `k` counts the loops (use it to vary passes: `k % 2`, `chance(n + steps*k, …)`); `bar`, `beat` and `h` follow the whole song. The **Time** node (`step`) outputs these clock values as ports; in a **Formula** node they are plain variables.
 
@@ -209,7 +210,7 @@ Used by Formula nodes, the song’s harmony and custom waves (`timbre`, a formul
 - Numbers: `3`, `0.25`, `1e-3`, hex `0x2F`, binary `0b1011`.
 - Operators, loosest to tightest: `c ? a : b` · `||` · `&&` · `< <= > >= == !=` (give 1 or 0) · `+ -` · `* / %` · unary `- !` · `^` (power, groups right: `-x^2` is `-(x^2)`). `%` is a **positive** modulo (`-1 % 4 = 3`).
 - Implicit multiplication after a number or `)`: `2x`, `3(x+1)`, `(a)(b)`. Not between two names — write `a*b`.
-- Variables in a Formula node: inputs `a`, `b`, `c`; the clock `n`, `x`, `t`, `k`, `steps`, `h`, `bar`, `L`, `beat`, `np`; the channel’s slider names.
+- Variables in a Formula node: inputs `a`, `b`, `c`; the clock `n`, `x`, `t`, `k`, `steps`, `h`, `bar`, `L`, `beat`, `np`, `nb`; the channel’s slider names.
 - Constants: `pi` = 3.141593, `tau` = 6.283185, `e` = 2.718282, `phi` = 1.618034.
 - Integer-like arguments (indexes, steps) are floored where it matters (`pick`, `euclid`, `every`…).
 
@@ -302,6 +303,7 @@ The clock: step n, progress x (0→1), beats t, loop k, plus the current chord h
 | `h` | h — the chord the song’s Harmony is on right now, as a scale degree (0 = the key’s root) |
 | `bar` | bar — the bar number since the song began (4 beats per bar) |
 | `np` | np — note phase: 0 when a note starts, 1 when it ends. Wire it into a Curve’s phase and the curve plays once per note — scoops, falls, vibrato that restart on every note |
+| `nb` | nb — beats since the note started: a note’s own clock in time, so a vibrato or zigzag on bend (sin(tau * nb * 4)) restarts on every note at the same speed, however long the note |
 
 ### `number` — Number *(source)*
 
@@ -790,6 +792,7 @@ To use one, copy its fields onto a channel (`waveform: "custom"` plus the rest):
 | `quantize` | `true` | boolean — glide only: snap the slide to the scale (true) or slide freely (false). |
 | `magnet` | `0` | number 0 … 1 — glide with quantize false: draws the slide smoothly to the scale’s notes (it lingers on each, never steps); 0 = free pitch, 0.6 a good pull. Ignored when quantize is true. |
 | `glide` | `0.03` | seconds — glide only: portamento between steps. |
+| `wiggle` | — | { shape, depth, rate, per, swell } — glide only: play the notes as notes (each held its length at its velocity, rests silent) with the pitch dancing inside each: shape 'mix' (every note its own) \| 'sine' \| 'zigzag' \| 'saw' \| 'square' \| 'drift' \| 'nodes' (the dance is whatever is wired to Note Out's bend — np runs 0 → 1 across each note, nb counts beats into it); depth semitones each way (0…12); rate cycles per `per`: 'beat' (free time, 0.25…8) \| 'step' (the grid, 0.125…4) \| 'note' (each note the same number of cycles, 0.5…16); swell −1 (dies away) … 1 (grows in). Leave it out for a glide that follows the curve. |
 | `sliders` | `[]` | [{ name, value, min, max }] — named constants this channel’s formulas can read by name. |
 | `synth` | — | object — changes to the voice’s patch (melodic) or to the drum (see “Sound design”). Only the keys you set change. |
 | `group` | — | string — a group id in the project (leave it out in files). |
