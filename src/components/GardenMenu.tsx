@@ -9,8 +9,8 @@ import { Icon } from './ui';
 const nameKey = (name: string) => (name.trim() || 'Untitled').toLowerCase();
 
 /**
- * Save the current garden. ⌘S. One saved project per name: it overwrites its own saved copy, or —
- * when it has none yet (a new track, a planted kit) — the saved project with the same name. A copy
+ * Save the current garden. ⌘S. One saved project per name: it overwrites its own saved copy while the name
+ * is unchanged; renamed (or never saved) it is a new project — or saves over the one with that name. A copy
  * (⇧⌘S) gets the next free number ("Name 2").
  */
 export function saveGarden(asCopy = false) {
@@ -27,7 +27,9 @@ export function saveGarden(asCopy = false) {
   }
   const p = useStore.getState().project;
   const key = nameKey(p.name);
-  const own = !asCopy && currentProjectId && projects.some((x) => x.id === currentProjectId) ? currentProjectId : null;
+  // its own saved copy, only while it still has that copy's name: renamed, it saves as a new project and the old one stays
+  const ownCopy = asCopy ? undefined : projects.find((x) => x.id === currentProjectId);
+  const own = ownCopy && nameKey(ownCopy.name) === key ? ownCopy.id : null;
   const named = projects.find((x) => nameKey(x.name) === key && x.id !== own);
   const id = saveProject(p, own ?? named?.id ?? null);
   // no other saved project keeps that name: a renamed project saved under another's takes its place,
