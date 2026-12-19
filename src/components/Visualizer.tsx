@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { engine } from '../engine/audio';
 import { SCALES, chordName, limitPitch, midiToName, valueToPitch } from '../engine/music';
-import { BEATS_PER_BAR, audibleTracks, harmonyAt, isDrum, patternBeats, renderTrack, scaleLength, songBeats, stretchOf, voiceLabel, type Note, type Song, type Track, type TrackRender } from '../engine/project';
+import { BEATS_PER_BAR, audibleTracks, harmonyAt, isDrum, patternBeats, renderTrack, scaleLength, songBeats, stretchOf, transposeOf, voiceLabel, type Note, type Song, type Track, type TrackRender } from '../engine/project';
 import { useSelectedTrack, useStore } from '../state/store';
 import { Icon, Seg, getRender } from './ui';
 import { RangeControl } from './RangeControl';
@@ -1100,7 +1100,7 @@ export function Visualizer({ stage }: { stage?: VizStage } = {}) {
           g.fillText(v.toFixed(1), padL - 8, y + 3);
           if (!isDrum(selected.waveform)) {
             // the note you will hear at this height — after the pitch range
-            const m = limitPitch(valueToPitch(v, selected.pitchMode, project.song.root, project.song.scale, selected.octave, !glide || selected.quantize, false, glide ? selected.magnet ?? 0 : 0), project.song.pitchRange);
+            const m = limitPitch(valueToPitch(v, selected.pitchMode, project.song.root, project.song.scale, selected.octave, !glide || selected.quantize, false, glide ? selected.magnet ?? 0 : 0), project.song.pitchRange) + transposeOf(selected);
             const name = midiToName(Math.round(m));
             g.textAlign = 'left';
             if (name !== lastNote) g.fillText(name, W - padR + 8, y + 3);

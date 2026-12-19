@@ -18,6 +18,8 @@ import { BEND_RANGES } from '../engine/midi';
 import { FormulaEditor } from './FormulaEditor';
 import { Dropdown } from './Dropdown';
 import { MAGNET_DEFAULT, pitchLockOf, pitchLockPatch, type PitchLock } from '../engine/pitchLock';
+import { applyFit, fitSaid } from './fitOffer';
+import { transposeOf, tuneLabel } from '../engine/fit';
 import { WIGGLE_DEFAULT, WIGGLE_SHAPES, WIGGLE_UNITS, wiggleFormula, type Wiggle, type WiggleUnit } from '../engine/wiggle';
 import { NODE_DEFS, type GNode, type Graph } from '../engine/graph';
 import { freeSpot } from '../engine/graphEdit';
@@ -674,6 +676,53 @@ function StepsLock() {
   );
 }
 
+/**
+ * Tune: the whole channel shifted, after the scale — ±1 semitone by hand, or Fit to the others: the shift where
+ * it sits best with what the other channels actually play (their own key when they are on Free; see fit.ts).
+ * On a glide a fit can land between semitones; Notes stay whole.
+ */
+function TuneField() {
+  const track = useSelectedTrack()!;
+  const { alike } = useEdit();
+  const picked = usePicked();
+  const tune = transposeOf(track);
+  const nudge = (by: number) => alike((t) => ({ transpose: Math.max(-24, Math.min(24, Math.round(((t.transpose ?? 0) + by) * 100) / 100)) || undefined }));
+  const fit = () => {
+    const ids = picked.filter((t) => !isDrum(t.waveform)).map((t) => t.id);
+    toast(fitSaid(applyFit(ids.length ? ids : [track.id]), ids.length || 1));
+  };
+  return (
+    <label className="field">
+      <span>Tune</span>
+      <div className="row tune-ctl" style={{ gap: 4 }}>
+        <div className="stretch-ctl">
+          <button type="button" className="stretch-btn" onClick={(e) => (e.preventDefault(), nudge(-1))} disabled={tune <= -24} title="Down a semitone" aria-label="Tune down">
+            −
+          </button>
+          <span
+            className={`tune-value ${tune ? 'on' : ''}`}
+            title={tune ? `${tuneLabel(tune)} — double-click for 0` : 'Not shifted'}
+            onDoubleClick={() => alike({ transpose: undefined })}
+          >
+            {tuneLabel(tune)}
+          </span>
+          <button type="button" className="stretch-btn" onClick={(e) => (e.preventDefault(), nudge(1))} disabled={tune >= 24} title="Up a semitone" aria-label="Tune up">
+            +
+          </button>
+        </div>
+        <button
+          type="button"
+          className="btn small tune-fit"
+          onClick={(e) => (e.preventDefault(), fit())}
+          title="Fit to the others: shift this channel to where it sits best with what the other channels actually play — their own key when they are on Free, between semitones too on a glide. Its math stays as it is. ⌘Z undoes"
+        >
+          Fit
+        </button>
+      </div>
+    </label>
+  );
+}
+
 /** The selected channel's grid: steps × step length, stretch, octave. (Glide all / Snap all are in the top bar.) */
 function ChannelGrid() {
   const track = useSelectedTrack()!;
@@ -726,6 +775,7 @@ function ChannelGrid() {
             <Stepper label="Octave" min={-4} max={9} value={track.octave} onValue={(octave) => alike((t) => ({ octave: Math.min(9, Math.max(-4, t.octave + octave - track.octave)) }))} />
           </label>
         )}
+        {!drum && <TuneField />}
       </div>
     </>
   );

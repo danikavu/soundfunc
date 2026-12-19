@@ -8,6 +8,7 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, ty
 import { functionFile, functionOf, readFunctionFile, useLibrary, type BagChannel, type SavedFunction } from '../state/library';
 import { copyToBag } from '../state/bag';
 import { toast } from './TopBar';
+import { offerFit } from './fitOffer';
 import { canLinkFolder, forgetPresetFolder, mergeFunctions, mergeKits, mergeVoices, openPresetFolder, readFolderFiles, usePresetFolder } from '../state/presetFolder';
 
 /** Functions you saved: whole tracks — every node with its values — to plant in any garden, or share as a file. */
@@ -178,7 +179,7 @@ function MyFunctions() {
         {functions.length === 0 && <p className="muted fold-empty">Nothing saved yet.</p>}
         {[...functions].sort((a, b) => (order === 'newest' ? b.savedAt - a.savedAt : a.savedAt - b.savedAt)).map((fn, i) => (
         <div key={fn.id} className="mine-row">
-          <button className="preset reveal" onClick={() => plantFunction(fn)} title={`Plant “${fn.name}” — ${fn.description}`}>
+          <button className="preset reveal" onClick={() => (plantFunction(fn), offerFit([useStore.getState().selectedTrackId ?? '']))} title={`Plant “${fn.name}” — ${fn.description}`}>
             <span className="preset-line">
               <b>{fn.name}</b>
               <MiniScore id={`${fn.id}@${fn.savedAt}`} make={() => trackFromTemplate(fn.track, fn.name, 0)} color={TRACK_COLORS[i % TRACK_COLORS.length]} />
@@ -334,8 +335,8 @@ function ChannelBag({ onPointerDown, justDragged }: { onPointerDown: (e: ReactPo
   };
   const plant = (items: BagChannel[]) => {
     if (justDragged.current) return;
-    plantChannels(items);
-    toast(items.length === 1 ? `Planted “${items[0].name}” — it stays in the bag too` : `Planted ${items.length} channels — they stay in the bag too`);
+    const ids = plantChannels(items);
+    offerFit(ids, items.length === 1 ? `Planted “${items[0].name}” — it stays in the bag too` : `Planted ${items.length} channels — they stay in the bag too`);
   };
   const row = (c: BagChannel, inBatch: boolean) => (
     <div key={c.id} className={`mine-row bag-row ${inBatch ? 'in-batch' : ''}`} onPointerDown={(e) => onPointerDown(e, [c])}>
@@ -521,8 +522,8 @@ function useChannelDrag() {
       const r = rows[drop.slot]?.dataset;
       const to = !r ? tracks.length : r.kind === 'track' ? tracks.findIndex((t) => t.id === r.id) : tracks.findIndex((t) => t.group === r.group);
       if (planting) {
-        useStore.getState().plantChannels(planting, Math.max(0, to), drop.group);
-        toast(planting.length === 1 ? `Planted “${planting[0].name}” — it stays in the bag too` : `Planted ${planting.length} channels — they stay in the bag too`);
+        const ids = useStore.getState().plantChannels(planting, Math.max(0, to), drop.group);
+        offerFit(ids, planting.length === 1 ? `Planted “${planting[0].name}” — it stays in the bag too` : `Planted ${planting.length} channels — they stay in the bag too`);
         return;
       }
       useStore.getState().moveTracks(moving, Math.max(0, to), group ? undefined : drop.group);
@@ -868,7 +869,7 @@ export function Sidebar() {
       <MyFunctions />
       <Fold id="function-presets" title="Function presets" count={PRESETS.length}>
         {(Object.keys(PRESET_GROUPS) as PresetGroup[]).map((g) => (
-          <PresetGroupList key={g} group={g} onPlant={addTrack} />
+          <PresetGroupList key={g} group={g} onPlant={(id) => (addTrack(id), offerFit([useStore.getState().selectedTrackId ?? '']))} />
         ))}
       </Fold>
       </div>

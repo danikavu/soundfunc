@@ -4137,3 +4137,25 @@ aside.panel:last-of-type .info-pop {
   }
 }
 
+
+/* Tune: the channel shifted (± semitones, or a fit to the others — cents on a glide) */
+.tune-ctl .stretch-ctl {
+  flex: none;
+}
+.tune-value {
+  align-self: center;
+  min-width: 52px;
+  padding: 0 var(--sp-2);
+  text-align: center;
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+}
+.tune-value.on {
+  color: var(--ink);
+}
+.tune-fit {
+  flex: none;
+}

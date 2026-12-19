@@ -8,6 +8,7 @@ import { simplify, substitute, toSource, toTex } from '../engine/symbolic';
 import { TRACK_DEFAULTS, type Slider, type Track, type Waveform } from '../engine/project';
 import { useStore } from '../state/store';
 import { toast } from './TopBar';
+import { offerFit } from './fitOffer';
 import { Icon, NumberField, Seg, TextField } from './ui';
 import { Tex, useKatex } from './tex';
 import { StepPicker } from './StepPicker';
@@ -162,10 +163,14 @@ export function ImportSheet() {
     const read = native.ok;
     if (!read) return;
     const { plantTrack } = useStore.getState();
-    for (const ch of read.channels) plantTrack(nativeTrack(ch, read.lone ? lonePort : undefined));
+    const ids: string[] = [];
+    for (const ch of read.channels) {
+      plantTrack(nativeTrack(ch, read.lone ? lonePort : undefined));
+      ids.push(useStore.getState().selectedTrackId ?? '');
+    }
     setOpen(false);
     const names = read.channels.map((c) => `“${c.name}”`).join(', ');
-    toast(read.format === 'saved' ? `Planted ${names} — exactly as it was saved` : `Planted ${names} from SoundFunc’s ${read.format === 'latex' ? 'LaTeX' : 'formulas'}`);
+    offerFit(ids, read.format === 'saved' ? `Planted ${names} — exactly as it was saved` : `Planted ${names} from SoundFunc’s ${read.format === 'latex' ? 'LaTeX' : 'formulas'}`);
   };
 
   const plant = () => {
@@ -214,7 +219,7 @@ export function ImportSheet() {
     plantTrack(track);
     setOpen(false);
     const room = !mismatch ? '' : ownLength > song.lengthBeats ? ` · cut to the song’s ${shortBeats(song.lengthBeats)}` : ` · run on to the song’s ${shortBeats(song.lengthBeats)}`;
-    toast(`Planted “${track.name}” — ${shortBeats(heard)}, ${glide ? 'glide' : 'notes'}${fitting ? `, fitted into ${fitOctaves} octaves` : ''}${room}${made.length ? ` · new slider${made.length > 1 ? 's' : ''}: ${made.join(', ')}` : ''}`);
+    offerFit([useStore.getState().selectedTrackId ?? ''], `Planted “${track.name}” — ${shortBeats(heard)}, ${glide ? 'glide' : 'notes'}${fitting ? `, fitted into ${fitOctaves} octaves` : ''}${room}${made.length ? ` · new slider${made.length > 1 ? 's' : ''}: ${made.join(', ')}` : ''}`);
   };
 
   const W = 640, H = 140;
