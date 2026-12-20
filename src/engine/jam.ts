@@ -199,28 +199,40 @@ const soft = (x: number) => {
 };
 const s16 = (x: number) => Math.max(-32767, Math.min(32767, Math.round(soft(x) * 32767)));
 
+/** the tap's processor, loading or loaded, per audio context */
+const tapLoaded = new WeakMap<BaseAudioContext, Promise<void>>();
+
 /** listens to `source` and keeps the frames between two audio clock times */
 export class AudioTap {
   private node: AudioWorkletNode | null = null;
   /** interleaved 16-bit stereo, converted as it arrives (half the memory of floats) */
   private blocks: { at: number; frames: number; data: Int16Array }[] = [];
+  /** float mode (`keepFloat`): the frames as they come, for a WAV at full resolution */
+  private floats: { at: number; l: Float32Array; r: Float32Array }[] = [];
   private done: (() => void) | null = null;
 
-  constructor(private ctx: AudioContext) {}
+  constructor(
+    private ctx: AudioContext,
+    private keepFloat = false,
+  ) {}
 
   async connect(source: AudioNode) {
     if (this.node) return;
-    const url = URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' }));
-    try {
-      await this.ctx.audioWorklet.addModule(url);
-    } finally {
-      URL.revokeObjectURL(url);
+    // the processor is registered once per audio context (the jam tap and the video's share it)
+    let loaded = tapLoaded.get(this.ctx);
+    if (!loaded) {
+      const url = URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' }));
+      loaded = this.ctx.audioWorklet.addModule(url).finally(() => URL.revokeObjectURL(url));
+      tapLoaded.set(this.ctx, loaded);
     }
+    await loaded;
+    if (this.node) return;
     const node = new AudioWorkletNode(this.ctx, 'jam-tap', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2], channelCount: 2, channelCountMode: 'explicit' });
     node.port.onmessage = (e) => {
       if (e.data === 'done') this.done?.();
       else {
         const { at, l, r } = e.data as { at: number; l: Float32Array; r: Float32Array };
+        if (this.keepFloat) return void this.floats.push({ at, l, r });
         const data = new Int16Array(l.length * 2);
         for (let i = 0; i < l.length; i++) (data[2 * i] = s16(l[i])), (data[2 * i + 1] = s16(r[i]));
         this.blocks.push({ at, frames: l.length, data });
@@ -236,12 +248,11 @@ export class AudioTap {
 
   start() {
     this.blocks = [];
+    this.floats = [];
     this.node?.port.postMessage('on');
   }
 
-  /** stop listening and return the frames from `from` to `to` (audio clock seconds) as 16-bit stereo */
-  async stop(from: number, to: number): Promise<JamAudio | null> {
-    if (!this.node) return null;
+  private async halt() {
     await new Promise<void>((resolve) => {
       this.done = resolve;
       this.node!.port.postMessage('off');
@@ -249,6 +260,29 @@ export class AudioTap {
       setTimeout(resolve, 500);
     });
     this.done = null;
+  }
+
+  /** float mode: stop listening and return the frames from `from` to `to` (audio clock seconds), gaps silent */
+  async stopFloat(from: number, to: number): Promise<{ sampleRate: number; l: Float32Array; r: Float32Array } | null> {
+    if (!this.node) return null;
+    await this.halt();
+    const sr = this.ctx.sampleRate;
+    const a = Math.round(from * sr), len = Math.max(0, Math.round(to * sr) - a);
+    const l = new Float32Array(len), r = new Float32Array(len);
+    for (const blk of this.floats) {
+      const lo = Math.max(a, blk.at), hi = Math.min(a + len, blk.at + blk.l.length);
+      if (hi <= lo) continue;
+      l.set(blk.l.subarray(lo - blk.at, hi - blk.at), lo - a);
+      r.set(blk.r.subarray(lo - blk.at, hi - blk.at), lo - a);
+    }
+    this.floats = [];
+    return { sampleRate: sr, l, r };
+  }
+
+  /** stop listening and return the frames from `from` to `to` (audio clock seconds) as 16-bit stereo */
+  async stop(from: number, to: number): Promise<JamAudio | null> {
+    if (!this.node) return null;
+    await this.halt();
     const sr = this.ctx.sampleRate;
     const a = Math.round(from * sr), b = Math.round(to * sr);
     const chunks: Int16Array[] = [];

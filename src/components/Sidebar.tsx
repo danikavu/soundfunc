@@ -695,7 +695,7 @@ export function Sidebar() {
               // video studio: M switches the channel — off at once, back on at the start of the next loop
               <button
                 className={`ms ${liveFades.down.includes(t.id) ? 'on' : ''} ${liveFades.cued.includes(t.id) ? 'cued' : ''}`}
-                title={liveFades.cued.includes(t.id) ? 'Comes in at the start of the next loop' : liveFades.down.includes(t.id) ? 'Bring in at the start of the next loop' : 'Switch off'}
+                title={liveFades.cued.includes(t.id) ? (liveFades.down.includes(t.id) ? 'Goes out at the end of this loop — press again to keep it' : 'Comes in at the start of the next loop — press again to keep it out') : liveFades.down.includes(t.id) ? 'Bring in at the start of the next loop' : 'Switch off at the end of this loop'}
                 aria-label={`Mute ${t.name}`}
                 onClick={() => liveFades.toggle(t.id)}
               >

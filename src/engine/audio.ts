@@ -551,6 +551,24 @@ export class AudioEngine {
     for (const id of [...this.glides.keys()]) if (!live.has(id)) this.killGlide(id, 0.15);
   }
 
+  // ---------- a video take's sound, at full resolution, for a WAV to master ----------
+
+  private videoTap: AudioTap | null = null;
+  private videoTapFrom = 0;
+  /** start keeping the whole mix as heard (what the video records), in floats */
+  async startVideoTap() {
+    const ctx = this.ensure();
+    this.videoTap ??= new AudioTap(ctx, true);
+    await this.videoTap.connect(this.end);
+    this.videoTap.start();
+    this.videoTapFrom = ctx.currentTime;
+  }
+  /** stop it: everything since it started */
+  async stopVideoTap() {
+    if (!this.videoTap || !this.ctx) return null;
+    return this.videoTap.stopFloat(this.videoTapFrom, this.ctx.currentTime);
+  }
+
   // ---------- jam takes: record what plays ----------
 
   private async connectTap() {

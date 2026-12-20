@@ -441,6 +441,12 @@ export function VideoStudio() {
   /** full screen, with the song playing: the beat the take will begin on */
   const [cueAt, setCueAt] = useState<number | null>(null);
   const [result, setResult] = useState<{ url: string; name: string; ext: string; bytes: number } | null>(null);
+  /** the take's sound as it played, at full resolution — for its WAV (lined up with the video when asked for) */
+  const takeAudio = useRef<{ sampleRate: number; l: Float32Array; r: Float32Array } | null>(null);
+  /** what is being worked on after a take: making the MP4, the WAV, swapping in a master */
+  const [working, setWorking] = useState<string | null>(null);
+  /** the file picker for Swap in mastered audio */
+  const swapIn = useRef<HTMLInputElement>(null);
   const frameRef = useRef<HTMLCanvasElement>(null);
   const stageCanvas = useRef<HTMLCanvasElement | null>(null);
   /** each channel's light in the functions (0 … 1), eased toward on or off so it glows rather than blinks */
@@ -532,15 +538,16 @@ export function VideoStudio() {
   const toggleChannel = useCallback((id: string) => {
     const out = !downRef.current.has(id);
     markDown(id, out);
-    // off: at once; back on: on the first beat of the next loop — no fades either way
-    const wait = engine.fadeChannel(id, out ? 0 : 1, CUT, !out);
+    // off or back on: on the first beat of the next loop, so the loop it is in plays out — no fades either way
+    // (stopped: at once). Pressed again while it waits, the wait is called off: it stays as it was
+    const wait = engine.fadeChannel(id, out ? 0 : 1, CUT, true);
     setCued((c) => {
       const n = new Set(c);
-      if (!out && wait > 0.02) n.add(id);
+      if (wait > 0.02 && !c.has(id)) n.add(id);
       else n.delete(id);
       return n;
     });
-    if (!out && wait > 0.02) timers.current.push(window.setTimeout(() => setCued((c) => (c.has(id) ? new Set([...c].filter((x) => x !== id)) : c)), wait * 1000));
+    if (wait > 0.02) timers.current.push(window.setTimeout(() => setCued((c) => (c.has(id) && downRef.current.has(id) === out ? new Set([...c].filter((x) => x !== id)) : c)), wait * 1000));
   }, []);
   /** a group's key: off, if any of it is on; otherwise all of it back on */
   const toggleMany = useCallback(
@@ -1017,6 +1024,9 @@ export function VideoStudio() {
     }
     const stream = src.stream;
     for (const t of engine.audioStream().getAudioTracks()) stream.addTrack(t);
+    // the sound in full, beside the video's own (compressed) copy of it
+    takeAudio.current = null;
+    await engine.startVideoTap().catch(() => undefined);
     const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: app ? 14_000_000 : 10_000_000, audioBitsPerSecond: 192_000 });
     const chunks: Blob[] = [];
     rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
@@ -1030,11 +1040,26 @@ export function VideoStudio() {
       session.current = null;
       src.done();
       setHidden(false);
+      const tapped = engine.stopVideoTap().catch(() => null);
       if (cancelled.current) return;
       endBuild();
-      const blob = new Blob(chunks, { type: mime.split(';')[0] });
-      setResult({ url: URL.createObjectURL(blob), name, ext: mime.startsWith('video/mp4') ? 'mp4' : 'webm', bytes: blob.size });
-      setPhase('done');
+      const raw = new Blob(chunks, { type: mime.split(';')[0] });
+      // what the browser records is a fragmented file that Ableton calls corrupted and phones think is
+      // seconds long: written again as a plain MP4 (copied, not re-encoded, when it is H.264 already)
+      setWorking('Finishing the MP4…');
+      void (async () => {
+        takeAudio.current = await tapped;
+        let blob = raw;
+        try {
+          blob = await (await import('../engine/videoFile')).finalizeVideo(raw);
+        } catch (err) {
+          console.warn(err);
+          toast('Couldn’t rewrite the take as a plain MP4 here — saving it as the browser recorded it');
+        }
+        setWorking(null);
+        setResult({ url: URL.createObjectURL(blob), name, ext: blob.type === 'video/mp4' ? 'mp4' : 'webm', bytes: blob.size });
+        setPhase('done');
+      })();
     };
     recorder.current = rec;
     ending.current = false;
@@ -1153,6 +1178,72 @@ export function VideoStudio() {
   if (!open) return null;
 
   const busy = phase === 'recording' || phase === 'armed';
+
+  /** the take's sound as a 24-bit WAV, lined up with the video's first frame and as long — to master, then swap back in */
+  const takeWav = async () => {
+    if (!result || working) return;
+    setWorking('Lining the audio up with the video…');
+    try {
+      const vf = await import('../engine/videoFile');
+      const video = await (await fetch(result.url)).blob();
+      const heard = await vf.decodeAudio(video);
+      let wav = heard;
+      let note = ' (from the video’s own sound — the full-resolution copy wasn’t kept)';
+      if (takeAudio.current) {
+        const full = vf.bufferOf(takeAudio.current);
+        const a = vf.align(heard, full);
+        if (a.confidence >= vf.SAME_MUSIC) (wav = vf.cut(full, a.seconds, heard.duration)), (note = '');
+      }
+      download(`${result.name}.wav`, vf.wavOf(wav) as BlobPart, 'audio/wav');
+      toast(`Saved the take’s audio — ${fmtTime(wav.duration)}, 24-bit WAV, starting on the video’s first frame${note}. Master it, then Swap in mastered audio`);
+    } catch (err) {
+      console.warn(err);
+      toast('Couldn’t make the WAV in this browser');
+    } finally {
+      setWorking(null);
+    }
+  };
+
+  /**
+   * A video with your mastered mix as its sound: the audio is lined up by ear — its onsets matched against
+   * the video's own sound — so a master that was trimmed, padded or exported from bar 1 still lands on the
+   * picture. With only an audio file picked, it goes onto the take shown here.
+   */
+  const swapAudio = async (files: File[]) => {
+    const isVideo = (f: File) => f.type.startsWith('video/') || /\.(mp4|m4v|mov|webm)$/i.test(f.name);
+    const vid = files.find(isVideo);
+    const aud = files.find((f) => !isVideo(f));
+    if (!aud) return toast('Pick the mastered audio (WAV, AIFF, MP3…) — together with the video, if it isn’t the take shown here');
+    const video = vid ?? (result ? await (await fetch(result.url)).blob() : null);
+    if (!video) return toast('Pick the video too (select both files at once): there’s no take here to put it on');
+    const name = vid ? vid.name.replace(/\.[^.]+$/, '') : result!.name;
+    setWorking('Swapping in the mastered audio…');
+    try {
+      const vf = await import('../engine/videoFile');
+      const heard = await vf.decodeAudio(video);
+      const master = await vf.decodeAudio(aud);
+      const a = vf.align(heard, master);
+      const sure = a.confidence >= vf.SAME_MUSIC;
+      const out = await vf.withAudio(video, vf.cut(master, sure ? a.seconds : 0, heard.duration));
+      download(`${name}-mastered.mp4`, out, 'video/mp4');
+      if (!vid && result) {
+        URL.revokeObjectURL(result.url);
+        setResult({ ...result, url: URL.createObjectURL(out), bytes: out.size, name: `${name}-mastered` });
+        setPhase('done');
+      }
+      const ms = Math.round(Math.abs(a.seconds) * 1000);
+      toast(
+        sure
+          ? `Saved ${name}-mastered.mp4 — the master lined up with the picture${ms > 5 ? ` (it ${a.seconds > 0 ? `starts ${ms} ms before` : `starts ${ms} ms after`} the video)` : ''}`
+          : `Saved ${name}-mastered.mp4 — but the master didn’t match this video’s sound, so it starts with the video. Is it the same take?`,
+      );
+    } catch (err) {
+      console.warn(err);
+      toast('Couldn’t swap the audio in this browser');
+    } finally {
+      setWorking(null);
+    }
+  };
   const fmtTime = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
   const recTime = `${fmtTime(elapsed)}${loops === FREE ? '' : ` / ${fmtTime(seconds)}`}`;
   // how many channels each loop has: 1-2-3-3
@@ -1195,7 +1286,7 @@ export function VideoStudio() {
                   Video frame: a clip of the score in the format below. Whole app: SoundFunc fills the screen (the browser asks once to share this tab) and waits for
                   you to press Record. Stopped, the take starts from the top; playing, it starts at the next bar. Esc comes back here. Keep this tab in front while it
                   records: a hidden tab stops drawing.
-                  {mime && !mime.startsWith('video/mp4') && ' This browser records WebM. Most platforms take it; for Instagram, convert it to MP4 first.'}
+                  {mime && !mime.startsWith('video/mp4') && ' This browser records WebM: each take is converted to MP4 (H.264) when it ends, which takes a moment longer.'}
                 </Info>
               </span>
               <Seg<'frame' | 'app'>
@@ -1300,7 +1391,7 @@ export function VideoStudio() {
                     className={`btn small video-ch ${down.has(t.id) ? 'off' : 'on'} ${cued.has(t.id) ? 'cued' : ''}`}
                     aria-pressed={!down.has(t.id)}
                     onClick={() => toggleChannel(t.id)}
-                    title={`${cued.has(t.id) ? `${t.name} comes in at the start of the next loop` : `${down.has(t.id) ? 'Bring in' : 'Switch off'} ${t.name}`}${i < 9 ? ` (key ${i + 1})` : ''}`}
+                    title={`${cued.has(t.id) ? `${t.name} ${down.has(t.id) ? 'goes out at the end of this loop' : 'comes in at the start of the next loop'} — press again to keep it as it is` : (down.has(t.id) ? `Bring in ${t.name} at the start of the next loop` : `Switch off ${t.name} at the end of this loop`)}${i < 9 ? ` (key ${i + 1})` : ''}`}
                   >
                     <i style={{ background: t.color }} />
                     {i < 9 && <small>{i + 1}</small>} {t.name}
@@ -1313,7 +1404,7 @@ export function VideoStudio() {
                   const off = ids.every((id) => down.has(id));
                   return (
                     <div key={r.group.id} className="video-group">
-                      <button className={`btn small video-ch video-group-key ${off ? 'off' : 'on'} ${ids.some((id) => cued.has(id)) ? 'cued' : ''}`} aria-pressed={!off} onClick={() => toggleMany(ids)} title={off ? `Bring in ${r.group.name} at the start of the next loop` : `Switch off all of ${r.group.name}`}>
+                      <button className={`btn small video-ch video-group-key ${off ? 'off' : 'on'} ${ids.some((id) => cued.has(id)) ? 'cued' : ''}`} aria-pressed={!off} onClick={() => toggleMany(ids)} title={off ? `Bring in ${r.group.name} at the start of the next loop` : `Switch off all of ${r.group.name} at the end of this loop`}>
                         {r.group.name}
                       </button>
                       {keys}
@@ -1397,6 +1488,36 @@ export function VideoStudio() {
                 </button>
               )}
             </div>
+            {!busy && (
+              <div className="video-actions video-master">
+                {result && (
+                  <button className="btn small" disabled={!!working} onClick={() => void takeWav()} title="The take’s sound as a 24-bit WAV — exactly as it played (channels in the order they came in), starting on the video’s first frame and just as long. Master it, then Swap in mastered audio">
+                    <Icon name="download" size={12} /> Audio .wav
+                  </button>
+                )}
+                <button
+                  className="btn small"
+                  disabled={!!working}
+                  onClick={() => swapIn.current?.click()}
+                  title={`Make the video again with your mastered mix as its sound — lined up with the picture by ear, so a trimmed or padded master still fits. ${result ? 'Pick the audio for the take shown here — or a video and its audio together.' : 'Pick a video and its audio together.'}`}
+                >
+                  <Icon name="upload" size={12} /> Swap in mastered audio…
+                </button>
+                <input
+                  ref={swapIn}
+                  type="file"
+                  hidden
+                  multiple
+                  accept="audio/*,video/*,.wav,.aif,.aiff,.flac,.mp3,.m4a,.mp4,.mov"
+                  onChange={(e) => {
+                    const files = [...(e.target.files ?? [])];
+                    e.target.value = '';
+                    if (files.length) void swapAudio(files);
+                  }}
+                />
+                {working && <small className="muted">{working}</small>}
+              </div>
+            )}
             {result && !busy && (
               <button className="btn small ghost" onClick={() => setPhase(phase === 'done' ? 'idle' : 'done')}>
                 {phase === 'done' ? 'Back to the live preview' : 'Show the recorded clip'}
