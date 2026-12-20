@@ -15,9 +15,15 @@ export async function finalizeVideo(take: Blob): Promise<Blob> {
   const input = new Input({ source: new BlobSource(take), formats: ALL_FORMATS });
   const output = mp4Output();
   const conv = await Conversion.init({ input, output, video: { codec: 'avc' }, audio: { codec: 'aac', bitrate: 256_000 }, showWarnings: false });
+  // the sound must come along: a take whose audio would be dropped (a codec this browser can't write) is not "fixed"
+  const hadAudio = !!(await input.getPrimaryAudioTrack());
+  const lost = conv.discardedTracks.filter((d) => d.track.type === 'audio');
+  if (hadAudio && lost.length) throw new Error(`the take’s sound would be lost (${lost.map((d) => d.reason).join(', ')})`);
   if (!conv.isValid) throw new Error(`can’t write this take as MP4 (${conv.discardedTracks.map((d) => d.reason).join(', ')})`);
   await conv.execute();
-  return blobOf(output);
+  const out = blobOf(output);
+  if (hadAudio && !(await new Input({ source: new BlobSource(out), formats: ALL_FORMATS }).getPrimaryAudioTrack())) throw new Error('the MP4 came out without its sound');
+  return out;
 }
 
 /** the video of `video` with `audio` as its sound (from its first frame on), as a plain MP4 */
