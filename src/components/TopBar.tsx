@@ -44,7 +44,8 @@ function Toast() {
           className="toast-action"
           onClick={() => {
             msg.action!.run();
-            setMsg(null);
+            // close this toast — unless the action just said something of its own
+            setMsg((cur) => (cur === msg ? null : cur));
           }}
         >
           {msg.action.label}

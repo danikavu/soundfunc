@@ -782,6 +782,8 @@ To use one, copy its fields onto a channel (`waveform: "custom"` plus the rest):
 | `pitchMode` | `"degree"` | 'degree' \| 'semitone' \| 'normalized' — how Note Out’s pitch is read (see “Pitch”). |
 | `timbre` | `"sin(tau*p) + 0.5*sin(2*tau*p) + 0.25*sin(3*tau*p)"` | formula of p (0 → 1, one cycle) — the wave when waveform is `custom` (or a patch’s wave is custom). |
 | `timbreUnlocked` | — | boolean — let Mutate change the custom wave too (default off). |
+| `transpose` | — | semitones, −24 … 24 — Tune: the whole channel shifted after the scale (whole semitones in Notes mode, any amount on a glide); omit for 0. |
+| `stepsUnlocked` | — | `grid` \| `any` — let Mutate move the step length too: `grid` to another note value (1/8, 1/16t, dotted…), `any` to any length; omit to keep it locked (default). |
 | `volume` | `0.8` | 0…1 — the channel’s level. |
 | `pan` | `0` | −1 (left) … 1 (right). |
 | `attack` | `0.01` | seconds — the amp’s attack (0.001…2 is sensible). |

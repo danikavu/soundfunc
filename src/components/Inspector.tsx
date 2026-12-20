@@ -18,6 +18,8 @@ import { BEND_RANGES } from '../engine/midi';
 import { FormulaEditor } from './FormulaEditor';
 import { Dropdown } from './Dropdown';
 import { MAGNET_DEFAULT, pitchLockOf, pitchLockPatch, type PitchLock } from '../engine/pitchLock';
+import { applyFit, fitSaid } from './fitOffer';
+import { transposeOf, tuneLabel } from '../engine/fit';
 import { WIGGLE_DEFAULT, WIGGLE_SHAPES, WIGGLE_UNITS, wiggleFormula, type Wiggle, type WiggleUnit } from '../engine/wiggle';
 import { NODE_DEFS, type GNode, type Graph } from '../engine/graph';
 import { freeSpot } from '../engine/graphEdit';
@@ -639,6 +641,88 @@ function StretchField() {
   );
 }
 
+/**
+ * Let Mutate move the step length: locked (the default) → Grid (note values: 1/8, 1/16t, dotted… — further
+ * and stranger as the dial goes Wild) → Any (any length around this one) → locked again.
+ */
+function StepsLock() {
+  const track = useSelectedTrack()!;
+  const { all } = useEdit();
+  const mode = track.stepsUnlocked;
+  const next = !mode ? 'grid' : mode === 'grid' ? 'any' : undefined;
+  const say = { grid: 'Steps unlocked — Mutate may move the step length to another note value (1/8, 1/16t, dotted… wilder with the dial)', any: 'Steps unlocked, any length — Mutate may stretch the step to any length, off the grid', off: 'Steps locked — Mutate leaves the step length alone' };
+  return (
+    <button
+      type="button"
+      className={`icon-btn steps-lock ${mode ? 'open' : 'on'}`}
+      aria-pressed={!mode}
+      aria-label={mode ? `Steps unlocked: ${mode}` : 'Steps locked'}
+      onClick={(e) => {
+        e.preventDefault();
+        all({ stepsUnlocked: next });
+        toast(say[next ?? 'off']);
+      }}
+      title={
+        mode === 'grid'
+          ? 'Unlocked · Grid: Mutate (R / ⇧R) may move the step to another note value — click for Any length'
+          : mode === 'any'
+            ? 'Unlocked · Any: Mutate (R / ⇧R) may set any step length — click to lock'
+            : 'Locked: Mutate leaves the step length alone — click to let it move it (note values first, then any length)'
+      }
+    >
+      <Icon name={mode ? 'unlock' : 'lock'} size={12} />
+      {mode && <small>{mode === 'grid' ? '1/n' : 'any'}</small>}
+    </button>
+  );
+}
+
+/**
+ * Tune: the whole channel shifted, after the scale — ±1 semitone by hand, or Fit to the others: the shift where
+ * it sits best with what the other channels actually play (their own key when they are on Free; see fit.ts).
+ * On a glide a fit can land between semitones; Notes stay whole.
+ */
+function TuneField() {
+  const track = useSelectedTrack()!;
+  const { alike } = useEdit();
+  const picked = usePicked();
+  const tune = transposeOf(track);
+  const nudge = (by: number) => alike((t) => ({ transpose: Math.max(-24, Math.min(24, Math.round(((t.transpose ?? 0) + by) * 100) / 100)) || undefined }));
+  const fit = () => {
+    const ids = picked.filter((t) => !isDrum(t.waveform)).map((t) => t.id);
+    toast(fitSaid(applyFit(ids.length ? ids : [track.id]), ids.length || 1));
+  };
+  return (
+    <label className="field">
+      <span>Tune</span>
+      <div className="row tune-ctl" style={{ gap: 4 }}>
+        <div className="stretch-ctl">
+          <button type="button" className="stretch-btn" onClick={(e) => (e.preventDefault(), nudge(-1))} disabled={tune <= -24} title="Down a semitone" aria-label="Tune down">
+            −
+          </button>
+          <span
+            className={`tune-value ${tune ? 'on' : ''}`}
+            title={tune ? `${tuneLabel(tune)} — double-click for 0` : 'Not shifted'}
+            onDoubleClick={() => alike({ transpose: undefined })}
+          >
+            {tuneLabel(tune)}
+          </span>
+          <button type="button" className="stretch-btn" onClick={(e) => (e.preventDefault(), nudge(1))} disabled={tune >= 24} title="Up a semitone" aria-label="Tune up">
+            +
+          </button>
+        </div>
+        <button
+          type="button"
+          className="btn small tune-fit"
+          onClick={(e) => (e.preventDefault(), fit())}
+          title="Fit to the others: shift this channel to where it sits best with what the other channels actually play — their own key when they are on Free, between semitones too on a glide. Its math stays as it is. ⌘Z undoes"
+        >
+          Fit
+        </button>
+      </div>
+    </label>
+  );
+}
+
 /** The selected channel's grid: steps × step length, stretch, octave. (Glide all / Snap all are in the top bar.) */
 function ChannelGrid() {
   const track = useSelectedTrack()!;
@@ -681,6 +765,7 @@ function ChannelGrid() {
                   : undefined
               }
             />
+            <StepsLock />
           </div>
         </label>
         <StretchField />
@@ -690,6 +775,7 @@ function ChannelGrid() {
             <Stepper label="Octave" min={-4} max={9} value={track.octave} onValue={(octave) => alike((t) => ({ octave: Math.min(9, Math.max(-4, t.octave + octave - track.octave)) }))} />
           </label>
         )}
+        {!drum && <TuneField />}
       </div>
     </>
   );
@@ -1181,6 +1267,13 @@ function withBendFormula(g: Graph, formula: string): Graph | null {
   return { nodes: [...g.nodes, node], edges: [...g.edges, { id: `${node.id}.out-${out.id}.bend`, source: node.id, sourceHandle: 'out', target: out.id, targetHandle: 'bend' }] };
 }
 
+/** the graph without the Formula node(s) Open as nodes added — and their wires; null when there are none */
+function withoutWiggleNodes(g: Graph): Graph | null {
+  const gone = new Set(g.nodes.filter((n) => n.id.startsWith('wiggle_')).map((n) => n.id));
+  if (!gone.size) return null;
+  return { nodes: g.nodes.filter((n) => !gone.has(n.id)), edges: g.edges.filter((e) => !gone.has(e.source) && !gone.has(e.target)) };
+}
+
 const bendWired = (t: Track) => {
   const out = t.graph.nodes.find((n) => n.type === 'output');
   return !!out && t.graph.edges.some((e) => e.target === out.id && e.targetHandle === 'bend');
@@ -1191,10 +1284,19 @@ const bendWired = (t: Track) => {
  * the pitch dancing inside each one: a built-in shape, or your own math on Note Out's bend (Nodes).
  * Snap / Magnet / Free above shape the dance too: Snap makes it a trill.
  */
-function WiggleControls({ track, alike }: { track: Track; alike: (patch: Partial<Track>) => void }) {
+function WiggleControls({ track, alike }: { track: Track; alike: (edit: TrackEdit) => void }) {
   const w = track.wiggle;
   const picked = usePicked();
   const set = (patch: Partial<Wiggle>) => alike({ wiggle: { ...(w ?? WIGGLE_DEFAULT), ...patch } });
+  /** leaving Nodes (Off, or a built-in shape): the node Open as nodes added goes too, so nothing bends twice */
+  const unNode = (wiggle: Wiggle | undefined) => {
+    const had = (picked.length > 1 ? picked : [track]).some((t) => withoutWiggleNodes(t.graph));
+    alike((t) => {
+      const g = withoutWiggleNodes(t.graph);
+      return { wiggle, ...(g ? { graph: g } : {}) };
+    });
+    if (had) toast(`${wiggle ? 'Wiggle shape back' : 'Wiggle off'} — its Formula node on Note Out’s bend is removed. ⌘Z to undo`);
+  };
   const per = w?.per ?? 'beat';
   const [lo, hi, dflt] = RATE_RANGE[per];
   const wired = bendWired(track);
@@ -1231,7 +1333,7 @@ function WiggleControls({ track, alike }: { track: Track; alike: (patch: Partial
       </div>
       <Seg<'off' | 'on'>
         value={w ? 'on' : 'off'}
-        onChange={(v) => alike({ wiggle: v === 'on' ? { ...WIGGLE_DEFAULT } : undefined })}
+        onChange={(v) => (v === 'on' ? alike({ wiggle: { ...WIGGLE_DEFAULT } }) : unNode(undefined))}
         options={[
           { value: 'off', label: 'Off' },
           { value: 'on', label: 'Notes + wiggle' },
@@ -1243,7 +1345,7 @@ function WiggleControls({ track, alike }: { track: Track; alike: (patch: Partial
             <Dropdown
               label="Wiggle shape"
               value={WIGGLE_SHAPES.find((x) => x.value === w.shape)?.label ?? 'Mix'}
-              groups={[{ title: 'Shape', items: WIGGLE_SHAPES.map((x) => ({ key: x.value, label: x.label, hint: x.hint, selected: x.value === w.shape, onSelect: () => set({ shape: x.value }) })) }]}
+              groups={[{ title: 'Shape', items: WIGGLE_SHAPES.map((x) => ({ key: x.value, label: x.label, hint: x.hint, selected: x.value === w.shape, onSelect: () => (w.shape === 'nodes' && x.value !== 'nodes' ? unNode({ ...w, shape: x.value }) : set({ shape: x.value })) })) }]}
             />
             {w.shape !== 'nodes' && (
               <button className="btn small" onClick={toNodes} disabled={wired} title={wired ? 'Note Out’s bend is already wired: choose Shape → Nodes to dance by it' : 'Write this wiggle as a Formula node on Note Out’s bend, and switch Shape to Nodes — then change its math however you like'}>

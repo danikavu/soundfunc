@@ -18,6 +18,7 @@ import { MidiDropOverlay, MidiImportSheet, isMidiFile, openMidiFile, useMidiImpo
 import { saveGarden } from './components/GardenMenu';
 import { paintOverlays } from './components/overlays';
 import { copySelectedChannels, pasteLastBatch } from './state/bag';
+import { offerFit } from './components/fitOffer';
 import { toast } from './components/TopBar';
 
 /** what ⌘C copied last: ⌘V pastes nodes into a channel, or plants the channels */
@@ -90,7 +91,8 @@ export function App() {
           const said = pasteLastBatch();
           if (said) {
             e.preventDefault();
-            toast(said);
+            const st = useStore.getState();
+            offerFit(st.picked.length ? st.picked : [st.selectedTrackId ?? ''], said);
           }
         } else if (pasteInto()) e.preventDefault();
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {

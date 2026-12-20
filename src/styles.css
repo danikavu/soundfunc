@@ -3335,6 +3335,26 @@ button:focus-visible {
   color: var(--rec);
   background: color-mix(in srgb, var(--rec) 14%, transparent);
 }
+/* the step length's lock against Mutate: quiet while locked (the usual), green with its mode while open */
+.app .icon-btn.steps-lock,
+.steps-lock {
+  display: inline-flex;
+  min-width: 24px;
+  max-width: none;
+  align-items: center;
+  gap: 3px;
+  width: auto;
+  padding: 0 4px;
+  flex: none;
+}
+.steps-lock.open {
+  color: var(--go);
+  background: color-mix(in srgb, var(--go) 12%, transparent);
+}
+.steps-lock small {
+  font-size: 10px;
+  line-height: 1;
+}
 /* the voice's tools: icons in two small groups */
 .voice-tool-group {
   gap: 2px;
@@ -4117,3 +4137,25 @@ aside.panel:last-of-type .info-pop {
   }
 }
 
+
+/* Tune: the channel shifted (± semitones, or a fit to the others — cents on a glide) */
+.tune-ctl .stretch-ctl {
+  flex: none;
+}
+.tune-value {
+  align-self: center;
+  min-width: 52px;
+  padding: 0 var(--sp-2);
+  text-align: center;
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+}
+.tune-value.on {
+  color: var(--ink);
+}
+.tune-fit {
+  flex: none;
+}

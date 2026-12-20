@@ -233,6 +233,8 @@ export const TRACK_FIELDS: Record<string, string> = {
   pitchMode: `${Object.keys(PITCH_MODES).map((m) => `'${m}'`).join(' | ')} — how Note Out’s pitch is read (see “Pitch”).`,
   timbre: 'formula of p (0 → 1, one cycle) — the wave when waveform is `custom` (or a patch’s wave is custom).',
   timbreUnlocked: 'boolean — let Mutate change the custom wave too (default off).',
+  transpose: 'semitones, −24 … 24 — Tune: the whole channel shifted after the scale (whole semitones in Notes mode, any amount on a glide); omit for 0.',
+  stepsUnlocked: '`grid` | `any` — let Mutate move the step length too: `grid` to another note value (1/8, 1/16t, dotted…), `any` to any length; omit to keep it locked (default).',
   volume: '0…1 — the channel’s level.',
   pan: '−1 (left) … 1 (right).',
   attack: 'seconds — the amp’s attack (0.001…2 is sensible).',

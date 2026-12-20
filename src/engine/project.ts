@@ -75,12 +75,19 @@ export interface Track {
    */
   stretch: number;
   octave: number;
+  /**
+   * Tune: the whole channel shifted, in semitones (−24 … 24), after the scale and the lock — whole semitones
+   * in Notes mode, any amount on a glide. Set by hand or by Fit to the others (see fit.ts). Left out: 0.
+   */
+  transpose?: number;
   pitchMode: PitchMode;
   waveform: Waveform;
   /** custom waveform: one cycle as f(p), p = 0 → 1 */
   timbre: string;
   /** Mutate (R / ⇧R) may change the custom wave too — off (locked) unless the user unlocks it */
   timbreUnlocked?: boolean;
+  /** Mutate may change the step length too: 'grid' picks note values (1/8, 1/16t…), 'any' any length; unset = locked */
+  stepsUnlocked?: 'grid' | 'any';
   volume: number;
   pan: number;
   attack: number;
@@ -591,8 +598,21 @@ export function renderTrack(track: Track, song: Song, loop = 0, withTraces = tru
     }
   }
 
+  // Tune: the whole channel shifted, after everything — notes by whole semitones (they stay MIDI notes), a glide by any amount
+  const shift = drum ? 0 : transposeOf(track);
+  if (shift) {
+    for (const nt of notes) {
+      nt.midi += shift;
+      nt.name = midiToName(nt.midi);
+      nt.freq = midiToFreq(nt.midi);
+    }
+    for (let i = 0; i < curve.midi.length; i++) curve.midi[i] += shift;
+  }
   return { notes, pitchCurve, velocityCurve, curve, traces: traces ?? new Map(), errors: program.errors, hasOutput };
 }
+
+/** the channel's Tune in semitones: whole ones in Notes mode, any amount on a glide (cents and all) */
+export const transposeOf = (t: Track) => (t.transpose ? (t.playMode === 'glide' ? t.transpose : Math.round(t.transpose)) : 0);
 
 /** Bars until the progression repeats (1 for a drone), found by comparing the first 32 bars. */
 export function harmonyCycleBars(song: Song): number {
