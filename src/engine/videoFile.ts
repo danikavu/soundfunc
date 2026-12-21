@@ -1,4 +1,5 @@
-import { ALL_FORMATS, AudioBufferSource, BlobSource, BufferTarget, Conversion, Input, Mp4OutputFormat, Output } from 'mediabunny';
+import { fft } from './fft';
+import { ALL_FORMATS, AudioBufferSink, AudioBufferSource, BlobSource, BufferTarget, CanvasSource, Conversion, Input, Mp4OutputFormat, Output } from 'mediabunny';
 
 /**
  * Video files that other programs take. A browser's MediaRecorder writes a *fragmented* MP4 (or WebM):
@@ -10,44 +11,111 @@ import { ALL_FORMATS, AudioBufferSource, BlobSource, BufferTarget, Conversion, I
 const mp4Output = () => new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() });
 const blobOf = (o: Output) => new Blob([(o.target as BufferTarget).buffer!], { type: 'video/mp4' });
 
-/** a recorded take as a plain MP4: H.264 + AAC, copied when it can be */
-export async function finalizeVideo(take: Blob): Promise<Blob> {
+/** a video's frame rate when it is written again: steady, so no frame is shown twice or skipped */
+const FPS = 30;
+
+/**
+ * A live take as a plain MP4. The browser's own recording drops and doubles frames and audio blocks when the
+ * page is busy (heard as crackles, seen as stutter), so it is not copied: the picture is encoded again at a
+ * steady 30 frames a second, and the sound is `clean` — the mix as it played, kept beside the recording —
+ * lined up with the picture by its onsets. Without a clean copy, the recording's own sound is used.
+ */
+export async function finalizeVideo(take: Blob, clean: AudioBuffer | null): Promise<Blob> {
+  if (clean) {
+    const heard = await videoAudio(take).catch(() => null);
+    const a = heard ? align(heard, clean) : null;
+    // the clean sound from where the picture starts — or, if it can't be lined up, as it was kept (it began with the recording)
+    const sound = a && a.confidence >= SAME_MUSIC ? cut(clean, a.seconds, heard!.duration) : heard ? cut(clean, 0, heard.duration) : clean;
+    return withAudio(take, sound);
+  }
   const input = new Input({ source: new BlobSource(take), formats: ALL_FORMATS });
   const output = mp4Output();
-  const conv = await Conversion.init({ input, output, video: { codec: 'avc' }, audio: { codec: 'aac', bitrate: 256_000 }, showWarnings: false });
-  // the sound must come along: a take whose audio would be dropped (a codec this browser can't write) is not "fixed"
-  const hadAudio = !!(await input.getPrimaryAudioTrack());
-  const lost = conv.discardedTracks.filter((d) => d.track.type === 'audio');
-  if (hadAudio && lost.length) throw new Error(`the take’s sound would be lost (${lost.map((d) => d.reason).join(', ')})`);
+  const conv = await Conversion.init({ input, output, video: { codec: 'avc', frameRate: FPS, bitrate: VIDEO_BITRATE, forceTranscode: true }, audio: { codec: 'aac', bitrate: 256_000 }, showWarnings: false });
   if (!conv.isValid) throw new Error(`can’t write this take as MP4 (${conv.discardedTracks.map((d) => d.reason).join(', ')})`);
   await conv.execute();
-  const out = blobOf(output);
-  if (hadAudio && !(await new Input({ source: new BlobSource(out), formats: ALL_FORMATS }).getPrimaryAudioTrack())) throw new Error('the MP4 came out without its sound');
-  return out;
+  return blobOf(output);
 }
 
-/** the video of `video` with `audio` as its sound (from its first frame on), as a plain MP4 */
+/** about what a phone records 1080p at: plenty for sharp dot-matrix lines */
+const VIDEO_BITRATE = 12_000_000;
+
+/** the picture of `video`, encoded again at a steady frame rate, with `audio` as its sound (from its first frame on) */
 export async function withAudio(video: Blob, audio: AudioBuffer): Promise<Blob> {
   const input = new Input({ source: new BlobSource(video), formats: ALL_FORMATS });
   const output = mp4Output();
-  const conv = await Conversion.init({ input, output, video: { codec: 'avc' }, audio: { discard: true }, composable: true, showWarnings: false });
+  const conv = await Conversion.init({ input, output, video: { codec: 'avc', frameRate: FPS, bitrate: VIDEO_BITRATE, forceTranscode: true }, audio: { discard: true }, composable: true, showWarnings: false });
   if (!conv.isValid) throw new Error('this video has no picture this browser can write as MP4');
   const sound = new AudioBufferSource({ codec: 'aac', bitrate: 256_000 });
   output.addAudioTrack(sound);
   await output.start();
   const picture = conv.execute();
-  // a second at a time, so the muxer can interleave it with the picture
-  const sr = audio.sampleRate;
-  for (let at = 0; at < audio.length; at += sr) {
-    const n = Math.min(sr, audio.length - at);
-    const part = new AudioBuffer({ length: n, numberOfChannels: audio.numberOfChannels, sampleRate: sr });
-    for (let c = 0; c < audio.numberOfChannels; c++) part.copyToChannel(audio.getChannelData(c).subarray(at, at + n), c);
-    await sound.add(part);
-  }
+  await addAudio(sound, audio);
   sound.close();
   await picture;
   await output.finalize();
   return blobOf(output);
+}
+
+/** `audio` into `sound`, a second at a time (so the muxer can interleave it with the picture) */
+async function addAudio(sound: AudioBufferSource, audio: AudioBuffer, from = 0, to = audio.length) {
+  const sr = audio.sampleRate;
+  for (let at = from; at < to; at += sr) {
+    const n = Math.min(sr, to - at);
+    const part = new AudioBuffer({ length: n, numberOfChannels: audio.numberOfChannels, sampleRate: sr });
+    for (let c = 0; c < audio.numberOfChannels; c++) part.copyToChannel(audio.getChannelData(c).subarray(at, at + n), c);
+    await sound.add(part);
+  }
+}
+
+/**
+ * A rendered video: `frames` pictures of `canvas`, each drawn by `draw(i)` just before it is taken, and
+ * `audio` as the sound — encoded as H.264 and AAC into a plain MP4, frame by frame, as fast as the machine can.
+ */
+export async function renderMp4(canvas: HTMLCanvasElement, audio: AudioBuffer, frames: number, fps: number, draw: (i: number) => Promise<void> | void): Promise<Blob> {
+  const output = mp4Output();
+  const picture = new CanvasSource(canvas, { codec: 'avc', bitrate: VIDEO_BITRATE, keyFrameInterval: 2 });
+  output.addVideoTrack(picture, { frameRate: fps });
+  const sound = new AudioBufferSource({ codec: 'aac', bitrate: 256_000 });
+  output.addAudioTrack(sound);
+  await output.start();
+  const sr = audio.sampleRate;
+  let heard = 0;
+  for (let i = 0; i < frames; i++) {
+    await draw(i);
+    await picture.add(i / fps, 1 / fps);
+    // the sound keeps a second ahead of the picture
+    const want = Math.min(audio.length, Math.round(((i + 1) / fps + 1) * sr));
+    if (want - heard >= sr || i === frames - 1) {
+      await addAudio(sound, audio, heard, i === frames - 1 ? audio.length : want);
+      heard = i === frames - 1 ? audio.length : want;
+    }
+  }
+  picture.close();
+  sound.close();
+  await output.finalize();
+  return blobOf(output);
+}
+
+/** a video's sound, decoded in full (at its own rate) */
+export async function videoAudio(video: Blob): Promise<AudioBuffer> {
+  const input = new Input({ source: new BlobSource(video), formats: ALL_FORMATS });
+  const track = await input.getPrimaryAudioTrack();
+  if (!track) throw new Error('no sound');
+  const parts: { at: number; buf: AudioBuffer }[] = [];
+  for await (const { buffer, timestamp } of new AudioBufferSink(track).buffers()) parts.push({ at: timestamp, buf: buffer });
+  if (!parts.length) throw new Error('no sound');
+  const sr = parts[0].buf.sampleRate;
+  const ch = Math.max(...parts.map((p) => p.buf.numberOfChannels));
+  const end = Math.max(...parts.map((p) => p.at + p.buf.duration));
+  const out = new AudioBuffer({ length: Math.max(1, Math.ceil(end * sr)), numberOfChannels: ch, sampleRate: sr });
+  for (const p of parts) {
+    const at = Math.max(0, Math.round(p.at * sr));
+    for (let c = 0; c < ch; c++) {
+      const src = p.buf.getChannelData(Math.min(c, p.buf.numberOfChannels - 1));
+      out.getChannelData(c).set(src.subarray(0, Math.min(src.length, out.length - at)), at);
+    }
+  }
+  return out;
 }
 
 /** any audio (or a video's sound) the browser can read, as stereo at 48 kHz */
@@ -88,37 +156,6 @@ export function onsets(ch: Float32Array[], sampleRate: number): Float32Array {
   mean /= n || 1;
   for (let f = 0; f < n; f++) out[f] -= mean;
   return out;
-}
-
-/** in-place radix-2 FFT (inverse: conjugate in, conjugate and scale out) */
-function fft(re: Float64Array, im: Float64Array, inverse = false) {
-  const n = re.length;
-  for (let i = 1, j = 0; i < n; i++) {
-    let bit = n >> 1;
-    for (; j & bit; bit >>= 1) j ^= bit;
-    j ^= bit;
-    if (i < j) {
-      [re[i], re[j]] = [re[j], re[i]];
-      [im[i], im[j]] = [im[j], im[i]];
-    }
-  }
-  for (let len = 2; len <= n; len <<= 1) {
-    const ang = ((inverse ? 2 : -2) * Math.PI) / len;
-    const wr = Math.cos(ang), wi = Math.sin(ang);
-    for (let i = 0; i < n; i += len) {
-      let cr = 1, ci = 0;
-      for (let k = 0; k < len / 2; k++) {
-        const a = i + k, b = a + len / 2;
-        const tr = re[b] * cr - im[b] * ci, ti = re[b] * ci + im[b] * cr;
-        re[b] = re[a] - tr;
-        im[b] = im[a] - ti;
-        re[a] += tr;
-        im[a] += ti;
-        [cr, ci] = [cr * wr - ci * wi, cr * wi + ci * wr];
-      }
-    }
-  }
-  if (inverse) for (let i = 0; i < n; i++) (re[i] /= n), (im[i] /= n);
 }
 
 export interface Alignment {

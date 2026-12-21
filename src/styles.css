@@ -4159,3 +4159,27 @@ aside.panel:last-of-type .info-pop {
 .tune-fit {
   flex: none;
 }
+
+/* rendering a video: a thin bar filling as the frames are made */
+.video-render-progress {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 1;
+  min-width: 140px;
+  height: 28px;
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.video-render-progress i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  transition: width 0.2s linear;
+}
+.video-render-progress small {
+  position: relative;
+  font-size: var(--fs-sm);
+}
