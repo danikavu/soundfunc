@@ -4,8 +4,8 @@ import { ALL_FORMATS, AudioBufferSink, AudioBufferSource, BlobSource, BufferTarg
 /**
  * Video files that other programs take. A browser's MediaRecorder writes a *fragmented* MP4 (or WebM):
  * Ableton calls it corrupted and phones read its length from the first fragment (a few seconds). Here a take
- * becomes a plain MP4 — H.264 and AAC, one index at the front, the real duration — copied, not re-encoded,
- * when the codecs already fit. And its audio can be swapped for a mastered mix, lined up by ear (see align).
+ * becomes a plain MP4 — H.264 and AAC, one index at the front, the real duration. A take's clean sound is
+ * lined up with its picture by ear (see align).
  */
 
 const mp4Output = () => new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() });
@@ -20,13 +20,17 @@ const FPS = 30;
  * steady 30 frames a second, and the sound is `clean` — the mix as it played, kept beside the recording —
  * lined up with the picture by its onsets. Without a clean copy, the recording's own sound is used.
  */
-export async function finalizeVideo(take: Blob, clean: AudioBuffer | null): Promise<Blob> {
+export async function finalizeVideo(take: Blob, clean: AudioBuffer | null, onProgress?: (p: number) => void): Promise<Blob> {
   if (clean) {
+    // the bar: lining the sound up is the first tenth, writing the picture the rest
+    onProgress?.(0.02);
     const heard = await videoAudio(take).catch(() => null);
+    onProgress?.(0.06);
     const a = heard ? align(heard, clean) : null;
+    onProgress?.(0.1);
     // the clean sound from where the picture starts — or, if it can't be lined up, as it was kept (it began with the recording)
     const sound = a && a.confidence >= SAME_MUSIC ? cut(clean, a.seconds, heard!.duration) : heard ? cut(clean, 0, heard.duration) : clean;
-    return withAudio(take, sound);
+    return withAudio(take, sound, onProgress && ((p) => onProgress(0.1 + 0.85 * p)));
   }
   const input = new Input({ source: new BlobSource(take), formats: ALL_FORMATS });
   const output = mp4Output();
@@ -34,7 +38,9 @@ export async function finalizeVideo(take: Blob, clean: AudioBuffer | null): Prom
   const enc = await encoders(width, height);
   const conv = await Conversion.init({ input, output, video: { ...enc.video, frameRate: FPS, forceTranscode: true }, audio: { ...enc.audio }, showWarnings: false });
   if (!conv.isValid) throw new Error(`can’t write this take as MP4 (${conv.discardedTracks.map((d) => d.reason).join(', ')})`);
+  if (onProgress) conv.onProgress = (p) => onProgress(0.95 * p);
   await conv.execute();
+  onProgress?.(1);
   return blobOf(output);
 }
 
@@ -82,13 +88,15 @@ async function sizeOf(video: Blob): Promise<{ width: number; height: number }> {
 }
 
 /** the picture of `video`, encoded again at a steady frame rate, with `audio` as its sound (from its first frame on) */
-export async function withAudio(video: Blob, audio: AudioBuffer): Promise<Blob> {
+export async function withAudio(video: Blob, audio: AudioBuffer, onProgress?: (p: number) => void): Promise<Blob> {
   const input = new Input({ source: new BlobSource(video), formats: ALL_FORMATS });
   const output = mp4Output();
   const { width, height } = await sizeOf(video);
   const enc = await encoders(width, height, audio.sampleRate);
   const conv = await Conversion.init({ input, output, video: { ...enc.video, frameRate: FPS, forceTranscode: true }, audio: { discard: true }, composable: true, showWarnings: false });
   if (!conv.isValid) throw new Error('this video has no picture this browser can write as MP4');
+  // the encoder's 1 comes before the file is written out: the last stretch is the writing
+  if (onProgress) conv.onProgress = (p) => onProgress(0.95 * p);
   const sound = new AudioBufferSource({ ...enc.audio });
   output.addAudioTrack(sound);
   await output.start();
@@ -97,6 +105,7 @@ export async function withAudio(video: Blob, audio: AudioBuffer): Promise<Blob> 
   sound.close();
   await picture;
   await output.finalize();
+  onProgress?.(1);
   return blobOf(output);
 }
 
@@ -161,12 +170,6 @@ export async function videoAudio(video: Blob): Promise<AudioBuffer> {
     }
   }
   return out;
-}
-
-/** any audio (or a video's sound) the browser can read, as stereo at 48 kHz */
-export async function decodeAudio(file: Blob): Promise<AudioBuffer> {
-  const ctx = new OfflineAudioContext({ numberOfChannels: 2, length: 1, sampleRate: 48_000 });
-  return ctx.decodeAudioData(await file.arrayBuffer());
 }
 
 /** a take tap's frames as an AudioBuffer */
