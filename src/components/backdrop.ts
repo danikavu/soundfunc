@@ -1,26 +1,18 @@
 /**
  * The backdrop behind the Score and Function views: the live sound filling the whole view,
  * drawn faint under the notes and in the channels' colours (the caller turns it into dots).
- *   waves     — smooth waves flowing across the view, one per stretch of the spectrum, swelling with it
- *   phase     — the waveform against itself a moment later: a Lissajous figure, scaled to the edges
  *   eq        — an LED spectrum analyser: lows on the left, highs on the right, peaks that hang and fall
  *   sonogram  — the spectrum painted under the playhead as it passes: bass low, hats high, pass after pass
  *   life      — Conway's Game of Life on the dots, seeded by every note as it starts
- *   julia     — a Julia set whose shape follows the chord and blooms with the bass
- *   snake     — a snake per channel crawling the dots in time; every note turns it
  */
-import { isDrum, type Track } from '../engine/project';
+import { type Track } from '../engine/project';
 
-export type BackdropStyle = 'off' | 'waves' | 'phase' | 'eq' | 'sonogram' | 'life' | 'julia' | 'snake';
+export type BackdropStyle = 'off' | 'eq' | 'sonogram' | 'life';
 export const BACKDROP_STYLES: { value: BackdropStyle; label: string; hint: string }[] = [
   { value: 'off', label: 'Off', hint: 'no backdrop' },
-  { value: 'waves', label: 'Waves', hint: 'smooth waves flowing across the view: the bass a slow swell, the highs quick ripples' },
-  { value: 'phase', label: 'Phase', hint: 'the live Lissajous figure across the whole view' },
   { value: 'eq', label: 'EQ', hint: 'an LED spectrum analyser: lows on the left, highs on the right, peaks that hang and fall' },
   { value: 'sonogram', label: 'Sono', hint: 'the sound painted under the notes as the playhead passes: bass low, hats high' },
   { value: 'life', label: 'Life', hint: 'Conway’s Game of Life on the dots, seeded by every note as it plays' },
-  { value: 'julia', label: 'Julia', hint: 'a Julia-set fractal: each chord glides it into a new shape, the bass makes it bloom' },
-  { value: 'snake', label: 'Snake', hint: 'a snake per channel crawling the dots in time; every note turns it, up left, down right' },
 ];
 
 export interface BackdropFrame {
@@ -30,12 +22,6 @@ export interface BackdropFrame {
   sampleRate: number;
   /** the channels you hear: their colours paint the figure */
   tracks: Track[];
-  /** the chord now (a scale degree) and how many degrees the scale has: Julia's shape follows it */
-  chord: number;
-  scaleLen: number;
-  /** the song's tempo, and whether it is playing: Waves and Snake move in beats */
-  bpm: number;
-  playing: boolean;
   /** seconds, for motion */
   now: number;
   /** where the music is drawn in the view, and the playhead's x there (null when stopped or out of view) */
@@ -52,21 +38,14 @@ interface Palette {
   glow: number;
 }
 
-/** how many frames of the wave linger (Phase) */
-const TRAILS = 7;
-
 /** what persists between frames */
 export class BackdropMemory {
-  waves: Float32Array[] = [];
-  /** the recent loudest sample: quiet music is scaled up so the figures keep their size */
-  level = 0.05;
+  /** the last frame's time, in seconds */
   last = 0;
-  /** EQ and Waves: the bands, eased, and the peaks hanging over them */
+  /** EQ: the bands, eased, and the peaks hanging over them */
   bands = new Float32Array(0);
   peaks = new Float32Array(0);
   held = new Float32Array(0);
-  /** Waves: how far each wave has flowed */
-  flow = new Float32Array(0);
   /** Sonogram: what is painted so far, one pixel per dot, and the column the playhead was in */
   sono: HTMLCanvasElement | null = null;
   sonoCol: number | null = null;
@@ -80,46 +59,12 @@ export class BackdropMemory {
   lifeH = 0;
   lifeClock = 0;
   sounding = new Set<string>();
-  /** Julia: where c is on its path (an angle), the slow travel along it, the bass's push; the canvas and its pixels */
-  juliaAngle: number | null = null;
-  juliaTravel = 0;
-  juliaPush = 0;
-  julia: HTMLCanvasElement | null = null;
-  juliaImage: ImageData | null = null;
-  /** Snake: one per channel, and the fading trail grid they share */
-  snakes = new Map<string, { x: number; y: number; dir: number; colour: string; lastY: number | null; zig: number }>();
-  trail: Float32Array | null = null;
-  trailColour: Uint8Array | null = null;
-  trailW = 0;
-  trailH = 0;
-  crawl = 0;
-  push(w: Float32Array) {
-    this.waves.unshift(w);
-    if (this.waves.length > TRAILS) this.waves.length = TRAILS;
-  }
 }
-
-const TAU = Math.PI * 2;
 
 /** the colours to draw with: the audible channels' */
 function colours(f: BackdropFrame, P: Palette): string[] {
   const cs = f.tracks.map((t) => t.color);
   return cs.length ? cs : [P.accent];
-}
-
-/** a sweep through the colours, all the way round the centre */
-function ringPaint(g: CanvasRenderingContext2D, cx: number, cy: number, cs: string[], turn = 0): string | CanvasGradient {
-  if (cs.length < 2 || typeof g.createConicGradient !== 'function') return cs[0];
-  const grad = g.createConicGradient(turn - Math.PI / 2, cx, cy);
-  cs.forEach((c, i) => grad.addColorStop(i / cs.length, c));
-  grad.addColorStop(1, cs[0]);
-  return grad;
-}
-
-/** a rising zero crossing, so a periodic wave holds still from frame to frame */
-function steady(w: Float32Array, span: number): number {
-  for (let i = 1; i < w.length - span; i++) if (w[i - 1] < 0 && w[i] >= 0) return i;
-  return 0;
 }
 
 const quiet = (w: Float32Array | null) => {
@@ -128,38 +73,6 @@ const quiet = (w: Float32Array | null) => {
   for (let i = 0; i < w.length; i += 8) m = Math.max(m, Math.abs(w[i]));
   return m < 1e-3;
 };
-
-/** a running average over `n` samples: the wave's shape without its fizz */
-function smooth(w: Float32Array, n: number): Float32Array {
-  const out = new Float32Array(w.length);
-  let sum = 0;
-  for (let i = 0; i < w.length; i++) {
-    sum += w[i];
-    if (i >= n) sum -= w[i - n];
-    out[i] = sum / Math.min(i + 1, n);
-  }
-  return out;
-}
-
-/** this frame's wave, steadied and scaled, pushed onto the trails */
-function takeWave(f: BackdropFrame, mem: BackdropMemory) {
-  const span = 1024;
-  const copy = new Float32Array(span);
-  if (quiet(f.wave) || !f.wave) {
-    // silence: a slow breath, so the view is never dead
-    for (let i = 0; i < span; i++) copy[i] = 0.035 * Math.sin((i / span) * TAU * 3 + f.now * 1.3);
-  } else {
-    const s = steady(f.wave, span);
-    copy.set(f.wave.subarray(s, s + span));
-    // automatic gain: follow the peaks quickly up, slowly down
-    let peak = 0;
-    for (let i = 0; i < span; i += 2) peak = Math.max(peak, Math.abs(copy[i]));
-    mem.level = Math.max(peak, mem.level * 0.985, 0.04);
-    const k = Math.min(6, 0.6 / mem.level);
-    for (let i = 0; i < span; i++) copy[i] *= k;
-  }
-  mem.push(copy);
-}
 
 /**
  * The spectrum in `n` bands spaced evenly in pitch, 35 Hz – 16 kHz, each 0 … 1: the analyser's bytes
@@ -198,117 +111,6 @@ function easeBands(mem: BackdropMemory, lv: Float32Array, dt: number, now: numbe
     if (mem.bands[i] >= mem.peaks[i]) (mem.peaks[i] = mem.bands[i]), (mem.held[i] = now);
     else if (now - mem.held[i] > 0.4) mem.peaks[i] = Math.max(mem.bands[i], mem.peaks[i] - 0.6 * dt);
   }
-}
-
-// ---------- waves: smooth waves flowing across the view ----------
-
-/**
- * The waves, lowest first: how many cycles span the view, how far they flow per beat (the bass one
- * cycle every four bars, the highs one a bar), and the bands that drive them.
- */
-const WAVES = [
-  { cycles: 0.8, perBeat: 1 / 16, from: 0, to: 0.12 },
-  { cycles: 1.3, perBeat: 1 / 12, from: 0.12, to: 0.3 },
-  { cycles: 1.9, perBeat: 1 / 8, from: 0.3, to: 0.5 },
-  { cycles: 2.7, perBeat: 1 / 6, from: 0.5, to: 0.72 },
-  { cycles: 3.6, perBeat: 1 / 4, from: 0.72, to: 1 },
-];
-/** stopped, the waves drift on at this share of the tempo */
-const IDLE_FLOW = 0.35;
-
-function waves(g: CanvasRenderingContext2D, W: number, H: number, P: Palette, f: BackdropFrame, mem: BackdropMemory, dt: number) {
-  const n = 40;
-  easeBands(mem, bandLevels(f, n), dt, f.now, 0.9);
-  if (mem.flow.length !== WAVES.length) mem.flow = new Float32Array(WAVES.length);
-  const cs = colours(f, P);
-  const cy = H / 2;
-  const steps = Math.max(32, Math.ceil(W / 6));
-  g.save();
-  g.lineJoin = 'round';
-  g.lineCap = 'round';
-  WAVES.forEach((wv, k) => {
-    // its stretch of the spectrum, averaged: the louder it is, the taller the wave and the faster it flows
-    const b0 = Math.floor(wv.from * n), b1 = Math.max(b0 + 1, Math.floor(wv.to * n));
-    let level = 0;
-    for (let i = b0; i < b1; i++) level += mem.bands[i] / (b1 - b0);
-    // flowing with the tempo: so many beats' worth each second, drifting slower while stopped
-    mem.flow[k] += dt * (f.bpm / 60) * wv.perBeat * (f.playing ? 1 : IDLE_FLOW);
-    // even in silence each wave keeps a gentle undulation
-    const amp = H * 0.34 * (0.24 + 0.76 * level) * (1 - k * 0.08);
-    const colour = cs[k % cs.length];
-    // each wave rides its own line, spread about the middle, so quiet waves don't pile into one stripe
-    const base = cy + (k - (WAVES.length - 1) / 2) * H * 0.09;
-    const y = (x: number, lag: number) => {
-      const u = x / W, t = mem.flow[k] - lag;
-      // a gentle swell along the wave, calmer towards the edges
-      const swell = 1 + 0.3 * Math.sin(TAU * (u * 0.5 + t * 0.13 + k * 0.7));
-      const edge = 0.35 + 0.65 * Math.sin(Math.PI * u);
-      return base + amp * edge * swell * Math.sin(TAU * (u * wv.cycles - t) + k * 1.9);
-    };
-    if (P.glow > 0) (g.shadowBlur = 6 * P.glow), (g.shadowColor = colour);
-    g.strokeStyle = colour;
-    // the fill: from the wave to its own line, fading towards the line
-    const fade = g.createLinearGradient(0, base - amp, 0, base + amp);
-    fade.addColorStop(0, colour);
-    fade.addColorStop(0.5, 'transparent');
-    fade.addColorStop(1, colour);
-    g.save();
-    g.shadowBlur = 0;
-    g.globalAlpha = 0.2;
-    g.fillStyle = fade;
-    g.beginPath();
-    g.moveTo(0, base);
-    for (let i = 0; i <= steps; i++) {
-      const x = (i / steps) * W;
-      g.lineTo(x, y(x, 0));
-    }
-    g.lineTo(W, base);
-    g.closePath();
-    g.fill();
-    g.restore();
-    // a ribbon: the wave, and fading echoes of where it just was
-    for (const [lag, alpha, width] of [[0.03, 0.22, 1.2], [0.015, 0.4, 1.5], [0, 0.95, 2]] as const) {
-      g.globalAlpha = alpha;
-      g.lineWidth = width;
-      g.beginPath();
-      for (let i = 0; i <= steps; i++) {
-        const x = (i / steps) * W;
-        i ? g.lineTo(x, y(x, lag)) : g.moveTo(x, y(x, lag));
-      }
-      g.stroke();
-    }
-  });
-  g.restore();
-}
-
-// ---------- phase ----------
-
-function phase(g: CanvasRenderingContext2D, cx: number, cy: number, rx: number, ry: number, P: Palette, f: BackdropFrame, mem: BackdropMemory) {
-  const cs = colours(f, P);
-  const paint = ringPaint(g, cx, cy, cs, f.now * 0.2);
-  g.save();
-  g.lineJoin = 'round';
-  if (P.glow > 0) (g.shadowBlur = 10 * P.glow), (g.shadowColor = cs[0]);
-  mem.waves.forEach((raw, h) => {
-    // smoothed, so drums and noise flow as curves instead of scribbling over the notes
-    const w = smooth(raw, 10);
-    // x = the wave now, y = the wave a quarter of a cycle later: a sine draws a circle, harmonics knot it
-    const d = 24;
-    g.globalAlpha = h === 0 ? 0.95 : 0.3 * (1 - h / mem.waves.length);
-    g.lineWidth = h === 0 ? 1.2 : 0.8;
-    g.strokeStyle = paint;
-    g.beginPath();
-    const len = Math.min(w.length - d, 900);
-    // each frame scaled to reach the edges, however small the wave
-    let peak = 1e-3;
-    for (let i = 0; i < len + d; i += 2) peak = Math.max(peak, Math.abs(w[i]));
-    for (let i = 0; i < len; i++) {
-      const x = cx + (w[i] / peak) * rx, y = cy - (w[i + d] / peak) * ry;
-      i ? g.lineTo(x, y) : g.moveTo(x, y);
-    }
-    g.stroke();
-  });
-  g.restore();
 }
 
 // ---------- eq: an LED spectrum analyser ----------
@@ -510,200 +312,10 @@ function life(g: CanvasRenderingContext2D, W: number, H: number, P: Palette, f: 
   g.restore();
 }
 
-// ---------- julia: a fractal whose shape follows the harmony ----------
-
-/** a colour as [r, g, b], whatever form it was written in */
-const rgbCache = new Map<string, [number, number, number]>();
-function rgbOf(c: string): [number, number, number] {
-  let v = rgbCache.get(c);
-  if (v) return v;
-  const m = /^#([0-9a-f]{6})$/i.exec(c.trim());
-  if (m) v = [parseInt(m[1].slice(0, 2), 16), parseInt(m[1].slice(2, 4), 16), parseInt(m[1].slice(4), 16)];
-  else {
-    // anything else: let a canvas read it
-    const x = document.createElement('canvas').getContext('2d')!;
-    x.fillStyle = c;
-    x.fillRect(0, 0, 1, 1);
-    const d = x.getImageData(0, 0, 1, 1).data;
-    v = [d[0], d[1], d[2]];
-  }
-  rgbCache.set(c, v);
-  return v;
-}
-
-/** how many times a point may be squared before it counts as staying */
-const JULIA_ITER = 32;
-
-/**
- * z → z² + c over the whole view, one dot per pixel. c runs along the edge of the Mandelbrot set's
- * main body (the cardioid c = e^(iθ)/2 − e^(2iθ)/4, just inside it), where every Julia set is one
- * connected, intricate shape: never dust. The chord sets where on the edge it heads (a degree per
- * 1/L of the way round) and a change glides there; it also travels on slowly in time with the tempo,
- * a full turn every 16 bars; the bass pushes it out a touch, so kicks make it bloom.
- */
-function julia(g: CanvasRenderingContext2D, W: number, H: number, P: Palette, f: BackdropFrame, mem: BackdropMemory, dt: number) {
-  const c = f.cell;
-  const cw = Math.ceil(W / c), ch = Math.ceil(H / c);
-  if (!mem.julia || mem.julia.width !== cw || mem.julia.height !== ch) {
-    mem.julia = document.createElement('canvas');
-    mem.julia.width = cw;
-    mem.julia.height = ch;
-    mem.juliaImage = new ImageData(cw, ch);
-  }
-  const lv = bandLevels(f, 24);
-  easeBands(mem, lv, dt, f.now, 1.2);
-  let bass = 0;
-  for (let i = 0; i < 4; i++) bass += mem.bands[i] / 4;
-  mem.juliaPush += (bass - mem.juliaPush) * Math.min(1, dt * 8);
-  // the chord's place on the edge, reached by gliding the short way round; the travel on top
-  const L = Math.max(1, f.scaleLen);
-  const target = (TAU * (((f.chord % L) + L) % L)) / L;
-  if (mem.juliaAngle === null) mem.juliaAngle = target;
-  let d = target - mem.juliaAngle;
-  d -= TAU * Math.round(d / TAU);
-  mem.juliaAngle += d * Math.min(1, dt * 1.2);
-  mem.juliaTravel += (dt * (f.bpm / 60) * TAU) / 64 * (f.playing ? 1 : 0.35);
-  const th = mem.juliaAngle + mem.juliaTravel;
-  const k = 0.985 + 0.03 * mem.juliaPush;
-  const cr = k * (Math.cos(th) / 2 - Math.cos(2 * th) / 4), ci = k * (Math.sin(th) / 2 - Math.sin(2 * th) / 4);
-
-  // the rings run through the channels' colours, two escape counts a ring, and step round slowly
-  const cs = colours(f, P).map(rgbOf);
-  const shift = Math.floor(f.now * 0.5);
-  const px = mem.juliaImage!.data;
-  // stretched to fill the view: −1.7 … 1.7 across, −1.05 … 1.05 down
-  const sx = 3.4 / cw, sy = 2.1 / ch;
-  for (let j = 0; j < ch; j++) {
-    const y0 = -1.05 + j * sy;
-    for (let i = 0; i < cw; i++) {
-      let zr = -1.7 + i * sx, zi = y0, n = 0;
-      while (n < JULIA_ITER) {
-        const zr2 = zr * zr, zi2 = zi * zi;
-        if (zr2 + zi2 > 4) break;
-        zi = 2 * zr * zi + ci;
-        zr = zr2 - zi2 + cr;
-        n++;
-      }
-      const o = (j * cw + i) * 4;
-      let colour: [number, number, number], a: number;
-      if (n === JULIA_ITER) {
-        // inside the set: a soft fill
-        (colour = cs[shift % cs.length]), (a = 45);
-      } else {
-        // outside: rings all the way to the edges of the view, dim far out, bright against the set
-        colour = cs[(Math.floor(n / 2) + shift) % cs.length];
-        a = 12 + 243 * Math.pow(n / JULIA_ITER, 1.1);
-      }
-      (px[o] = colour[0]), (px[o + 1] = colour[1]), (px[o + 2] = colour[2]), (px[o + 3] = a);
-    }
-  }
-  const x = mem.julia.getContext('2d')!;
-  x.putImageData(mem.juliaImage!, 0, 0);
-  g.save();
-  g.imageSmoothingEnabled = false;
-  g.drawImage(mem.julia, 0, 0, cw, ch, 0, 0, cw * c, ch * c);
-  g.restore();
-}
-
-// ---------- snake: a snake per channel, turned by its notes ----------
-
-/** right, down, left, up */
-const DIRS: [number, number][] = [
-  [1, 0],
-  [0, 1],
-  [-1, 0],
-  [0, -1],
-];
-/** dots a snake crawls per beat, and how long its trail glows, in seconds */
-const SNAKE_PER_BEAT = 8;
-const SNAKE_TRAIL = 5;
-
-function snake(g: CanvasRenderingContext2D, W: number, H: number, P: Palette, f: BackdropFrame, mem: BackdropMemory, dt: number) {
-  const c = f.cell;
-  const cw = Math.ceil(W / c), ch = Math.ceil(H / c);
-  const cs = colours(f, P);
-  if (!mem.trail || mem.trailW !== cw || mem.trailH !== ch) {
-    mem.trail = new Float32Array(cw * ch);
-    mem.trailColour = new Uint8Array(cw * ch);
-    mem.trailW = cw;
-    mem.trailH = ch;
-    mem.snakes.clear();
-  }
-  const trail = mem.trail, trailColour = mem.trailColour!;
-  // one snake per channel you hear (or one, in the ink, when there are none), spread across the view
-  const ids = f.tracks.length ? f.tracks.map((t) => t.id) : ['ink'];
-  ids.forEach((id, k) => {
-    if (!mem.snakes.has(id)) mem.snakes.set(id, { x: Math.floor(((k + 0.5) / ids.length) * cw), y: Math.floor(ch * (0.3 + 0.4 * ((k * 0.618) % 1))), dir: k % 4, colour: '', lastY: null, zig: 0 });
-    mem.snakes.get(id)!.colour = f.tracks[k]?.color ?? cs[0];
-  });
-  for (const id of [...mem.snakes.keys()]) if (!ids.includes(id)) mem.snakes.delete(id);
-
-  // every note that starts turns its channel's snake: higher than the last note left, lower right; a drum zig-zags
-  for (const sp of f.sparks) {
-    if (mem.sounding.has(sp.key)) continue;
-    const s = mem.snakes.get(sp.key.split(':')[0]);
-    if (!s) continue;
-    const wave = f.tracks.find((t) => t.id === sp.key.split(':')[0])?.waveform;
-    if (wave && isDrum(wave)) s.dir = (s.dir + ((s.zig++ & 1) ? 1 : 3)) % 4;
-    else if (s.lastY !== null && Math.abs(sp.y - s.lastY) > 1) s.dir = (s.dir + (sp.y < s.lastY ? 3 : 1)) % 4;
-    s.lastY = sp.y;
-  }
-  mem.sounding = new Set(f.sparks.map((sp) => sp.key));
-
-  // crawl in time: so many dots a beat, slower while stopped
-  mem.crawl += dt * (f.bpm / 60) * SNAKE_PER_BEAT * (f.playing ? 1 : 0.35);
-  let moves = Math.floor(mem.crawl);
-  mem.crawl -= moves;
-  moves = Math.min(moves, 8);
-  const colourIndex = new Map<string, number>();
-  for (let m = 0; m < moves; m++) {
-    for (const s of mem.snakes.values()) {
-      s.x = (s.x + DIRS[s.dir][0] + cw) % cw;
-      s.y = (s.y + DIRS[s.dir][1] + ch) % ch;
-      const i = s.y * cw + s.x;
-      trail[i] = 1;
-      let ci = colourIndex.get(s.colour);
-      if (ci === undefined) colourIndex.set(s.colour, (ci = Math.max(0, cs.indexOf(s.colour))));
-      trailColour[i] = ci;
-    }
-  }
-
-  // draw the trails, fading; three steps of brightness, one path per colour and step
-  const paths = cs.map(() => [new Path2D(), new Path2D(), new Path2D()]);
-  const fade = dt / SNAKE_TRAIL;
-  for (let i = 0; i < trail.length; i++) {
-    if (trail[i] <= 0) continue;
-    trail[i] = Math.max(0, trail[i] - fade);
-    const level = trail[i] > 0.66 ? 2 : trail[i] > 0.33 ? 1 : 0;
-    paths[trailColour[i] % cs.length][level].rect((i % cw) * c, Math.floor(i / cw) * c, c, c);
-  }
-  g.save();
-  cs.forEach((col, k) => {
-    g.fillStyle = col;
-    [0.15, 0.35, 0.8].forEach((a, level) => {
-      g.globalAlpha = a;
-      g.fill(paths[k][level]);
-    });
-  });
-  // the heads, bright
-  g.globalAlpha = 1;
-  for (const s of mem.snakes.values()) {
-    g.fillStyle = s.colour;
-    g.fillRect(s.x * c, s.y * c, c, c);
-  }
-  g.restore();
-}
-
 /** One backdrop frame filling W × H. */
 export function drawBackdrop(g: CanvasRenderingContext2D, W: number, H: number, P: Palette, f: BackdropFrame, style: Exclude<BackdropStyle, 'off'>, mem: BackdropMemory) {
-  takeWave(f, mem);
   const dt = tick(f, mem);
-  const cx = W / 2, cy = H / 2;
-  if (style === 'waves') waves(g, W, H, P, f, mem, dt);
-  else if (style === 'phase') phase(g, cx, cy, W * 0.46, H * 0.46, P, f, mem);
-  else if (style === 'eq') eq(g, W, H, P, f, mem, dt);
+  if (style === 'eq') eq(g, W, H, P, f, mem, dt);
   else if (style === 'sonogram') sonogram(g, W, H, P, f, mem, dt);
-  else if (style === 'life') life(g, W, H, P, f, mem, dt);
-  else if (style === 'julia') julia(g, W, H, P, f, mem, dt);
-  else snake(g, W, H, P, f, mem, dt);
+  else life(g, W, H, P, f, mem, dt);
 }
