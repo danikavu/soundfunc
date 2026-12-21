@@ -104,13 +104,9 @@ Switch on the ✎ pen and the score is drawn in as the track plays. Each note gr
 
 The 〰 key beside *Score* and *Function* puts the live sound behind either view, as a dot matrix like the calculator's display. Click it for the next one, ⇧-click for the one before:
 
-- **Waves** — smooth filled waves flowing across the view in time with the tempo, one per stretch of the spectrum: the bass a slow swell, the highs quicker ripples.
-- **Phase** — the wave against itself a moment later: a Lissajous figure filling the view.
 - **EQ** — an LED spectrum analyser: lows on the left, highs on the right, peaks that hang and fall.
 - **Sono** — a sonogram: the sound painted under the notes as the playhead passes: bass low, hats high, pass after pass.
 - **Life** — Conway's Game of Life on the dots, seeded by every note as it starts, in its channel's colour.
-- **Julia** — a Julia-set fractal filling the view, always one connected shape: it travels slowly in time with the tempo, every chord sends it somewhere new, and the bass makes it bloom.
-- **Snake** — a snake per channel crawling the dots in time with the tempo; every note turns it (up a step: left, down: right), drums zig-zag.
 
 The slider beside it sets how strongly it shows; at most it stays faint enough for the notes to read first.
 
@@ -138,7 +134,7 @@ A whole channel, or the whole track, as one closed-form function: every node inl
 
 ### Channel
 
-The selected channel's grid (steps × step length, stretch, octave), whether it plays as notes or a continuous glide, swing, what *pitch* means (scale degree, semitone or normalized), and its MIDI export settings.
+The selected channel's grid (steps × step length, stretch, octave), whether Mutate may change the step length (the padlock beside it: locked, the grid's lengths, or any), **Tune** (nudge the channel by semitones, or **Fit** it to the other channels — handy when a channel brought in from elsewhere clashes with Free-pitch channels), whether it plays as notes or a continuous glide, swing, what *pitch* means (scale degree, semitone or normalized), and its MIDI export settings.
 
 ![The Inspector: Channel](docs/walkthrough/inspector-channel.png)
 
@@ -158,7 +154,7 @@ Mix, then the voice: a stock patch, one of the ten **Sonic Menagerie** voices, o
 
 ### Video
 
-The **Video** key in the top strip records a clip for socials: the visualizer with its backdrop and fuse, every channel's functions lighting up as they play, and the sound, from the top of the song for as many loops as you choose. Pick 9:16, 1:1 or 16:9, press **Record**, then download the MP4. While it plays, switch channels off and on with their keys (or 1–9, or the channel list's M keys): off is at once, on waits for the start of the next loop, and a channel that is off isn't seen either. It's all recorded. Muted channels can be brought in too. The functions can be shown as formulas or as typeset LaTeX math. Or choose **Whole app, full screen** to record SoundFunc itself as you play it.
+The **Video** key in the top strip records a clip for socials: the visualizer with its backdrop and fuse, every channel's functions lighting up as they play, and the sound, from the top of the song for as many loops as you choose. Pick 9:16, 1:1 or 16:9 and press **Render**: the take is made offline, sound first, then the picture frame by frame, so nothing stutters or crackles however busy the machine is. Choose **Record live** instead to switch channels by hand as it plays; when it stops, a bar shows the take being finished. Either way you get a plain MP4 that Ableton and phones open at its true length, and **Audio .wav** saves its sound to master separately. While a live take plays, switch channels off and on with their keys (or 1–9, or the channel list's M keys): off waits for the end of the loop it is in, on waits for the start of the next one, and a channel that is off isn't seen either. It's all recorded. Muted channels can be brought in too. The functions can be shown as formulas or as typeset LaTeX math. Or choose **Whole app, full screen** to record SoundFunc itself as you play it.
 
 ![A 9:16 video frame: the score, and the functions lighting up as they play](docs/walkthrough/video.png)
 
