@@ -1,5 +1,5 @@
 import { fft } from './fft';
-import { ALL_FORMATS, AudioBufferSink, AudioBufferSource, BlobSource, BufferTarget, CanvasSource, Conversion, Input, Mp4OutputFormat, Output } from 'mediabunny';
+import { ALL_FORMATS, AudioBufferSink, AudioBufferSource, BlobSource, BufferTarget, canEncodeAudio, canEncodeVideo, CanvasSource, Conversion, Input, Mp4OutputFormat, Output } from 'mediabunny';
 
 /**
  * Video files that other programs take. A browser's MediaRecorder writes a *fragmented* MP4 (or WebM):
@@ -30,22 +30,66 @@ export async function finalizeVideo(take: Blob, clean: AudioBuffer | null): Prom
   }
   const input = new Input({ source: new BlobSource(take), formats: ALL_FORMATS });
   const output = mp4Output();
-  const conv = await Conversion.init({ input, output, video: { codec: 'avc', frameRate: FPS, bitrate: VIDEO_BITRATE, forceTranscode: true }, audio: { codec: 'aac', bitrate: 256_000 }, showWarnings: false });
+  const { width, height } = await sizeOf(take);
+  const enc = await encoders(width, height);
+  const conv = await Conversion.init({ input, output, video: { ...enc.video, frameRate: FPS, forceTranscode: true }, audio: { ...enc.audio }, showWarnings: false });
   if (!conv.isValid) throw new Error(`can’t write this take as MP4 (${conv.discardedTracks.map((d) => d.reason).join(', ')})`);
   await conv.execute();
   return blobOf(output);
 }
 
-/** about what a phone records 1080p at: plenty for sharp dot-matrix lines */
-const VIDEO_BITRATE = 12_000_000;
+/**
+ * What this machine can encode. Browsers hand H.264 and AAC to the system's encoders, which differ: Windows'
+ * AAC encoder takes only 96–192 kbps, some H.264 encoders refuse a bitrate or a tall picture in hardware. So
+ * the settings are asked for, best first, and the first one the machine takes is used.
+ */
+export interface Encoders {
+  video: { codec: 'avc'; bitrate: number; hardwareAcceleration: 'no-preference' | 'prefer-software' };
+  audio: { codec: 'aac'; bitrate: number };
+}
+const VIDEO_TRIES = [12_000_000, 8_000_000, 5_000_000].flatMap((bitrate) => (['no-preference', 'prefer-software'] as const).map((hardwareAcceleration) => ({ bitrate, hardwareAcceleration })));
+const AUDIO_TRIES = [192_000, 160_000, 128_000];
+const known = new Map<string, Encoders>();
+
+export async function encoders(width: number, height: number, sampleRate = 48_000): Promise<Encoders> {
+  const key = `${width}x${height}@${sampleRate}`;
+  const had = known.get(key);
+  if (had) return had;
+  let video: Encoders['video'] | null = null;
+  for (const t of VIDEO_TRIES)
+    if (await canEncodeVideo('avc', { width, height, bitrate: t.bitrate, hardwareAcceleration: t.hardwareAcceleration }).catch(() => false)) {
+      video = { codec: 'avc', ...t };
+      break;
+    }
+  let audio: Encoders['audio'] | null = null;
+  for (const bitrate of AUDIO_TRIES)
+    if (await canEncodeAudio('aac', { numberOfChannels: 2, sampleRate, bitrate }).catch(() => false)) {
+      audio = { codec: 'aac', bitrate };
+      break;
+    }
+  if (!video) throw new Error(`this browser can’t encode H.264 video at ${width}×${height}`);
+  if (!audio) throw new Error(`this browser can’t encode AAC audio at ${sampleRate / 1000} kHz stereo`);
+  const e = { video, audio };
+  known.set(key, e);
+  return e;
+}
+
+/** a video's picture size */
+async function sizeOf(video: Blob): Promise<{ width: number; height: number }> {
+  const t = await new Input({ source: new BlobSource(video), formats: ALL_FORMATS }).getPrimaryVideoTrack();
+  if (!t) throw new Error('this file has no picture');
+  return { width: t.displayWidth, height: t.displayHeight };
+}
 
 /** the picture of `video`, encoded again at a steady frame rate, with `audio` as its sound (from its first frame on) */
 export async function withAudio(video: Blob, audio: AudioBuffer): Promise<Blob> {
   const input = new Input({ source: new BlobSource(video), formats: ALL_FORMATS });
   const output = mp4Output();
-  const conv = await Conversion.init({ input, output, video: { codec: 'avc', frameRate: FPS, bitrate: VIDEO_BITRATE, forceTranscode: true }, audio: { discard: true }, composable: true, showWarnings: false });
+  const { width, height } = await sizeOf(video);
+  const enc = await encoders(width, height, audio.sampleRate);
+  const conv = await Conversion.init({ input, output, video: { ...enc.video, frameRate: FPS, forceTranscode: true }, audio: { discard: true }, composable: true, showWarnings: false });
   if (!conv.isValid) throw new Error('this video has no picture this browser can write as MP4');
-  const sound = new AudioBufferSource({ codec: 'aac', bitrate: 256_000 });
+  const sound = new AudioBufferSource({ ...enc.audio });
   output.addAudioTrack(sound);
   await output.start();
   const picture = conv.execute();
@@ -72,10 +116,11 @@ async function addAudio(sound: AudioBufferSource, audio: AudioBuffer, from = 0, 
  * `audio` as the sound — encoded as H.264 and AAC into a plain MP4, frame by frame, as fast as the machine can.
  */
 export async function renderMp4(canvas: HTMLCanvasElement, audio: AudioBuffer, frames: number, fps: number, draw: (i: number) => Promise<void> | void): Promise<Blob> {
+  const enc = await encoders(canvas.width, canvas.height, audio.sampleRate);
   const output = mp4Output();
-  const picture = new CanvasSource(canvas, { codec: 'avc', bitrate: VIDEO_BITRATE, keyFrameInterval: 2 });
+  const picture = new CanvasSource(canvas, { ...enc.video, keyFrameInterval: 2 });
   output.addVideoTrack(picture, { frameRate: fps });
-  const sound = new AudioBufferSource({ codec: 'aac', bitrate: 256_000 });
+  const sound = new AudioBufferSource({ ...enc.audio });
   output.addAudioTrack(sound);
   await output.start();
   const sr = audio.sampleRate;

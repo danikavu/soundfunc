@@ -30,7 +30,8 @@ function Toast() {
       const next: { msg: string; action?: ToastAction } = typeof d === 'string' ? { msg: d } : d;
       setMsg(next);
       clearTimeout(t);
-      t = window.setTimeout(() => setMsg(null), next.action ? 6000 : 2400);
+      // long enough to read: a long message (an error's reason) stays longer
+      t = window.setTimeout(() => setMsg(null), Math.max(next.action ? 6000 : 2400, next.msg.length * 55));
     };
     window.addEventListener('sf-toast', on);
     return () => window.removeEventListener('sf-toast', on);

@@ -994,7 +994,7 @@ export function VideoStudio() {
     } catch (err) {
       if (!stopRender.current) {
         console.warn(err);
-        toast('Couldn’t render the video in this browser — try Record live');
+        toast(`Couldn’t render the video: ${err instanceof Error ? err.message : String(err)} — Record live may still work`);
       }
     } finally {
       engine.virtual = null;
@@ -1161,7 +1161,7 @@ export function VideoStudio() {
             blob = await vf.finalizeVideo(raw, null);
           } catch (err2) {
             console.warn(err2);
-            toast('Couldn’t write the take as a plain MP4 in this browser — this file is as the browser recorded it (Ableton may not open it)');
+            toast(`Couldn’t write the take as a plain MP4 (${err2 instanceof Error ? err2.message : String(err2)}) — this file is as the browser recorded it, and Ableton may not open it`);
           }
         }
         setWorking(null);
@@ -1308,7 +1308,7 @@ export function VideoStudio() {
       toast(`Saved the take’s audio — ${fmtTime(wav.duration)}, 24-bit WAV, starting on the video’s first frame${note}. Master it, then Swap in mastered audio`);
     } catch (err) {
       console.warn(err);
-      toast('Couldn’t make the WAV in this browser');
+      toast(`Couldn’t make the WAV: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setWorking(null);
     }
@@ -1349,7 +1349,7 @@ export function VideoStudio() {
       );
     } catch (err) {
       console.warn(err);
-      toast('Couldn’t swap the audio in this browser');
+      toast(`Couldn’t swap the audio: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setWorking(null);
     }
