@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { drawFrame, frames, nowSec, setDraw } from './frameDriver';
 import { createPortal } from 'react-dom';
-import { engine } from '../engine/audio';
+import { AudioEngine, engine } from '../engine/audio';
+import { TakeClock } from '../engine/takeClock';
 import { BEATS_PER_BAR, audibleTracks, groupRuns, isDrum, keyLabel, patternBeats, songBeats, stretchOf, type Track } from '../engine/project';
 import { compose, texVariants, toSource } from '../engine/symbolic';
 import { useStore } from '../state/store';
@@ -415,6 +417,17 @@ export function VideoStudio() {
   const [title, setTitle] = useState('');
   /** what is recorded: the composed frame, or the whole app filling the screen */
   const [source, setSource] = useState<'frame' | 'app'>('frame');
+  /** the video frame is rendered (frame by frame, offline: smooth and clean, however busy the machine) or recorded live (switch channels as it plays) */
+  const [capture, setCaptureState] = useState<'render' | 'live'>(() => (localStorage.getItem('sf-video-capture') === 'live' ? 'live' : 'render'));
+  const setCapture = (c: 'render' | 'live') => {
+    setCaptureState(c);
+    localStorage.setItem('sf-video-capture', c);
+  };
+  /** while rendering: how far (0 … 1) */
+  const [rendering, setRendering] = useState<number | null>(null);
+  /** a live take being written as a plain MP4: how far (0 … 1) */
+  const [finishing, setFinishing] = useState<number | null>(null);
+  const stopRender = useRef(false);
   /** the studio steps aside while the whole app is recorded */
   const [hidden, setHidden] = useState(false);
   const [mathView, setMathView] = useState<MathView>('formulas');
@@ -441,6 +454,10 @@ export function VideoStudio() {
   /** full screen, with the song playing: the beat the take will begin on */
   const [cueAt, setCueAt] = useState<number | null>(null);
   const [result, setResult] = useState<{ url: string; name: string; ext: string; bytes: number } | null>(null);
+  /** the take's sound as it played, at full resolution — for its WAV (lined up with the video when asked for) */
+  const takeAudio = useRef<{ sampleRate: number; l: Float32Array; r: Float32Array } | null>(null);
+  /** what is being worked on after a take: lining up its WAV */
+  const [working, setWorking] = useState<string | null>(null);
   const frameRef = useRef<HTMLCanvasElement>(null);
   const stageCanvas = useRef<HTMLCanvasElement | null>(null);
   /** each channel's light in the functions (0 … 1), eased toward on or off so it glows rather than blinks */
@@ -512,12 +529,16 @@ export function VideoStudio() {
    * shake) until its music starts. Once the music is over, the picture stays as the take left it.
    */
   const preRoll = useRef(false);
+  /** rendering: the time (seconds into the file) the music starts */
+  const renderStart = useRef(0);
   const blank = useCallback(() => {
+    // rendering: empty until the music starts, as a live take is
+    if (frames.rendering) return engine.position() === null && frames.t < renderStart.current;
     if (preRoll.current && engine.position() !== null) preRoll.current = false;
     return preRoll.current;
   }, []);
-  const hold = useCallback(() => !preRoll.current && recorder.current?.state === 'recording' && engine.position() === null, []);
-  const fromNow = useCallback(() => (recorder.current?.state === 'recording' && !ending.current ? takeFrom.current : null), []);
+  const hold = useCallback(() => (frames.rendering ? engine.position() === null && frames.t >= renderStart.current : !preRoll.current && recorder.current?.state === 'recording' && engine.position() === null), []);
+  const fromNow = useCallback(() => (frames.rendering ? (engine.position() === null ? null : 0) : recorder.current?.state === 'recording' && !ending.current ? takeFrom.current : null), []);
   const stage = useMemo(() => ({ view, pixelRatio: RATIO, onCanvas, level: (id: string) => engine.levelOf(id), swell: tremble, blank, hold, takeFrom: fromNow }), [view, onCanvas, tremble, blank, hold, fromNow]);
 
   /** fade a channel out, or back in, over the chosen length — the sound and the picture together */
@@ -532,15 +553,16 @@ export function VideoStudio() {
   const toggleChannel = useCallback((id: string) => {
     const out = !downRef.current.has(id);
     markDown(id, out);
-    // off: at once; back on: on the first beat of the next loop — no fades either way
-    const wait = engine.fadeChannel(id, out ? 0 : 1, CUT, !out);
+    // off or back on: on the first beat of the next loop, so the loop it is in plays out — no fades either way
+    // (stopped: at once). Pressed again while it waits, the wait is called off: it stays as it was
+    const wait = engine.fadeChannel(id, out ? 0 : 1, CUT, true);
     setCued((c) => {
       const n = new Set(c);
-      if (!out && wait > 0.02) n.add(id);
+      if (wait > 0.02 && !c.has(id)) n.add(id);
       else n.delete(id);
       return n;
     });
-    if (!out && wait > 0.02) timers.current.push(window.setTimeout(() => setCued((c) => (c.has(id) ? new Set([...c].filter((x) => x !== id)) : c)), wait * 1000));
+    if (wait > 0.02) timers.current.push(window.setTimeout(() => setCued((c) => (c.has(id) && downRef.current.has(id) === out ? new Set([...c].filter((x) => x !== id)) : c)), wait * 1000));
   }, []);
   /** a group's key: off, if any of it is on; otherwise all of it back on */
   const toggleMany = useCallback(
@@ -637,13 +659,18 @@ export function VideoStudio() {
   useEffect(() => {
     if (!open || hidden) return;
     let raf = 0;
+    // live it draws itself every animation frame; while a video renders, the renderer asks for each frame
     const draw = () => {
       raf = requestAnimationFrame(draw);
+      if (frames.rendering) return;
+      paint();
+    };
+    const paint = () => {
       const c = frameRef.current;
       if (!c) return;
       const g = c.getContext('2d')!;
       const T = themeColours();
-      const now = performance.now() / 1000;
+      const now = nowSec();
       /** how far the quake has grown: by the loop of the take (or of the playing, before one) */
       const riseAt = () => {
         if (!quakeRise) return 1;
@@ -821,7 +848,11 @@ export function VideoStudio() {
       }
     };
     raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
+    const unoffer = setDraw('frame', paint);
+    return () => {
+      cancelAnimationFrame(raf);
+      unoffer();
+    };
   }, [open, hidden, shake, quakeRise, loops, loopBeats, F, L, fnLayout, title, project, renders, mathView, texBlocks, spotOn, spotLayouts, tracks, fnShow]);
 
   const clearTimers = () => {
@@ -893,6 +924,84 @@ export function VideoStudio() {
     preparing.current = false;
     const c = turn ? turnRef.current : frameRef.current;
     if (c) await take({ stream: c.captureStream(FPS), clean: true, done: () => undefined }, turn ? '16x9-turned' : F.label.replace(':', 'x'));
+  };
+
+  /**
+   * Render the video frame offline: the sound first (the whole take, every note on time, ringing out), then
+   * the picture frame by frame at exactly 30 a second — drawn from that sound, so the quake, the swell and the
+   * lights follow it as they do live — encoded straight into a plain MP4. Nothing is missed however busy the
+   * machine is, and it takes as long as it takes (usually less than the song). A build-up plays as set; live
+   * switching needs a live take.
+   */
+  const render = async () => {
+    if (preparing.current || rendering !== null) return;
+    if (loops === FREE) return toast('Rendering needs a length — pick a number of loops or Auto (Free runs until you press Stop: record that live)');
+    const canvas = turn ? turnRef.current : frameRef.current;
+    if (!canvas) return;
+    preparing.current = true;
+    forgetClip();
+    if (useStore.getState().playing) stopPlayback();
+    engine.hush();
+    if (showFns && mathView === 'latex') {
+      const ink = themeColours().ink;
+      for (let i = 0; i < 50 && texBlocks.some((b) => b.tex.some((v) => v.some((t) => mathPending(t, ink)))); i++) await new Promise((r) => setTimeout(r, 100));
+    }
+    const p = useStore.getState().project;
+    const name = `${fileSafe(title || p.name)}-${turn ? '16x9-turned' : F.label.replace(':', 'x')}`;
+    // who plays when: a build-up brings in a channel (or group) a loop — otherwise the channels as they are switched now
+    const levels = new Map<string, { start: number; changes: { beat: number; to: number }[] }>();
+    for (const t of tracks) levels.set(t.id, { start: downRef.current.has(t.id) ? 0 : 1, changes: [] });
+    if (building)
+      order.forEach((u, i) =>
+        u.tracks.forEach((t) => levels.set(t.id, { start: i === 0 ? 1 : 0, changes: i > 0 && i < loops ? [{ beat: i * loopBeats, to: 1 }] : [] })),
+      );
+    const endBeat = loops * loopBeats;
+    setRendering(0);
+    stopRender.current = false;
+    // a moment for the bar to show before the machine gets busy
+    await new Promise((r) => setTimeout(r, 30));
+    try {
+      const take = await AudioEngine.renderOffline(p, { lead: 0.3, endBeat, ring: RING, tail: TAIL - RING, levels });
+      if (stopRender.current) return;
+      const clock = new TakeClock(take, endBeat);
+      const vf = await import('../engine/videoFile');
+      // the picture starts clean: no shake, light or newest-channel spotlight from before
+      forgetQuake();
+      glow.current = { at: 0, by: new Map() };
+      entered.current.clear();
+      renderStart.current = take.start;
+      engine.virtual = clock;
+      frames.rendering = true;
+      const total = Math.ceil(take.buffer.duration * FPS);
+      // between frames the page gets a turn (React keeps the score up to date as the song moves on)
+      const breathe = () => new Promise<void>((r) => {
+        const ch = new MessageChannel();
+        ch.port1.onmessage = () => r();
+        ch.port2.postMessage(0);
+      });
+      const blob = await vf.renderMp4(canvas, take.buffer, total, FPS, async (i) => {
+        if (stopRender.current) throw new Error('stopped');
+        clock.t = frames.t = i / FPS;
+        drawFrame();
+        if (i % 3 === 0) setRendering(i / total);
+        await breathe();
+      });
+      const b = take.buffer;
+      takeAudio.current = { sampleRate: b.sampleRate, l: b.getChannelData(0), r: b.getChannelData(Math.min(1, b.numberOfChannels - 1)) };
+      setResult({ url: URL.createObjectURL(blob), name, ext: 'mp4', bytes: blob.size });
+      setPhase('done');
+      toast(`Rendered ${fmtTime(b.duration)} — ${(blob.size / 1e6).toFixed(1)} MB MP4`);
+    } catch (err) {
+      if (!stopRender.current) {
+        console.warn(err);
+        toast(`Couldn’t render the video: ${err instanceof Error ? err.message : String(err)} — Record live may still work`);
+      }
+    } finally {
+      engine.virtual = null;
+      frames.rendering = false;
+      preparing.current = false;
+      setRendering(null);
+    }
   };
 
   /** the whole app: fill the screen, step aside, and wait for Record */
@@ -1017,6 +1126,9 @@ export function VideoStudio() {
     }
     const stream = src.stream;
     for (const t of engine.audioStream().getAudioTracks()) stream.addTrack(t);
+    // the sound in full, beside the video's own (compressed) copy of it
+    takeAudio.current = null;
+    await engine.startVideoTap().catch(() => undefined);
     const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: app ? 14_000_000 : 10_000_000, audioBitsPerSecond: 192_000 });
     const chunks: Blob[] = [];
     rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
@@ -1030,11 +1142,41 @@ export function VideoStudio() {
       session.current = null;
       src.done();
       setHidden(false);
+      const tapped = engine.stopVideoTap().catch(() => null);
       if (cancelled.current) return;
       endBuild();
-      const blob = new Blob(chunks, { type: mime.split(';')[0] });
-      setResult({ url: URL.createObjectURL(blob), name, ext: mime.startsWith('video/mp4') ? 'mp4' : 'webm', bytes: blob.size });
-      setPhase('done');
+      const raw = new Blob(chunks, { type: mime.split(';')[0] });
+      // what the browser records is a fragmented file that Ableton calls corrupted and phones think is
+      // seconds long: written again as a plain MP4 (copied, not re-encoded, when it is H.264 already)
+      setFinishing(0);
+      void (async () => {
+        takeAudio.current = await tapped;
+        const vf = await import('../engine/videoFile');
+        let blob = raw;
+        let shown = 0;
+        const onProgress = (p: number) => {
+          // a few repaints a second is plenty
+          if (p - shown < 0.01 && p < 1) return;
+          shown = p;
+          setFinishing(p);
+        };
+        try {
+          blob = await vf.finalizeVideo(raw, takeAudio.current ? vf.bufferOf(takeAudio.current) : null, onProgress);
+        } catch (err) {
+          console.warn(err);
+          shown = 0;
+          setFinishing(0);
+          try {
+            blob = await vf.finalizeVideo(raw, null, onProgress);
+          } catch (err2) {
+            console.warn(err2);
+            toast(`Couldn’t write the take as a plain MP4 (${err2 instanceof Error ? err2.message : String(err2)}) — this file is as the browser recorded it, and Ableton may not open it`);
+          }
+        }
+        setFinishing(null);
+        setResult({ url: URL.createObjectURL(blob), name, ext: blob.type === 'video/mp4' ? 'mp4' : 'webm', bytes: blob.size });
+        setPhase('done');
+      })();
     };
     recorder.current = rec;
     ending.current = false;
@@ -1152,7 +1294,35 @@ export function VideoStudio() {
 
   if (!open) return null;
 
-  const busy = phase === 'recording' || phase === 'armed';
+  const busy = phase === 'recording' || phase === 'armed' || rendering !== null || finishing !== null;
+  /** the frame, rendered rather than recorded live */
+  const rendered = source === 'frame' && capture === 'render';
+
+  /** the take's sound as a 24-bit WAV, lined up with the video's first frame and as long — to master */
+  const takeWav = async () => {
+    if (!result || working) return;
+    setWorking('Lining the audio up with the video…');
+    try {
+      const vf = await import('../engine/videoFile');
+      const video = await (await fetch(result.url)).blob();
+      const heard = await vf.videoAudio(video);
+      let wav = heard;
+      let note = ' (from the video’s own sound — the full-resolution copy wasn’t kept)';
+      if (takeAudio.current) {
+        const full = vf.bufferOf(takeAudio.current);
+        const a = vf.align(heard, full);
+        if (a.confidence >= vf.SAME_MUSIC) (wav = vf.cut(full, a.seconds, heard.duration)), (note = '');
+      }
+      download(`${result.name}.wav`, vf.wavOf(wav) as BlobPart, 'audio/wav');
+      toast(`Saved the take’s audio — ${fmtTime(wav.duration)}, 24-bit WAV, starting on the video’s first frame${note}`);
+    } catch (err) {
+      console.warn(err);
+      toast(`Couldn’t make the WAV: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setWorking(null);
+    }
+  };
+
   const fmtTime = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
   const recTime = `${fmtTime(elapsed)}${loops === FREE ? '' : ` / ${fmtTime(seconds)}`}`;
   // how many channels each loop has: 1-2-3-3
@@ -1180,7 +1350,7 @@ export function VideoStudio() {
             <canvas ref={frameRef} className="video-frame" width={F.w} height={F.h} hidden={turn || (!!result && phase === 'done')} />
             {turn && <canvas ref={turnRef} className="video-frame" width={F.h} height={F.w} hidden={!!result && phase === 'done'} />}
             {result && phase === 'done' && <video className="video-frame" src={result.url} controls playsInline />}
-            {busy && (
+            {busy && rendering === null && finishing === null && (
               <div className="video-rec">
                 <span className="video-rec-dot" /> REC {recTime}
                 <BarCount loopBeats={loopBeats} from={from} loops={loops} />
@@ -1195,7 +1365,7 @@ export function VideoStudio() {
                   Video frame: a clip of the score in the format below. Whole app: SoundFunc fills the screen (the browser asks once to share this tab) and waits for
                   you to press Record. Stopped, the take starts from the top; playing, it starts at the next bar. Esc comes back here. Keep this tab in front while it
                   records: a hidden tab stops drawing.
-                  {mime && !mime.startsWith('video/mp4') && ' This browser records WebM. Most platforms take it; for Instagram, convert it to MP4 first.'}
+                  {mime && !mime.startsWith('video/mp4') && ' This browser records WebM: each take is converted to MP4 (H.264) when it ends, which takes a moment longer.'}
                 </Info>
               </span>
               <Seg<'frame' | 'app'>
@@ -1206,6 +1376,18 @@ export function VideoStudio() {
                   { value: 'app', label: 'Whole app, full screen' },
                 ]}
               />
+              {source === 'frame' && (
+                <span className="row" style={{ gap: 6 }} title={rendered ? 'Rendered: drawn frame by frame and encoded offline — smooth, clean sound, nothing dropped however busy the machine is. The build-up plays as set; for switching channels by hand as it plays, record live' : 'Recorded live: as it plays, in real time — switch channels by hand (keys 1–9) as you go. A busy machine can drop frames or crackle: Render avoids that'}>
+                  <Seg<'render' | 'live'>
+                    value={capture}
+                    onChange={(v) => !busy && setCapture(v)}
+                    options={[
+                      { value: 'render', label: 'Render' },
+                      { value: 'live', label: 'Record live' },
+                    ]}
+                  />
+                </span>
+              )}
             </div>
             {source === 'frame' && (
             <div className="field">
@@ -1300,7 +1482,7 @@ export function VideoStudio() {
                     className={`btn small video-ch ${down.has(t.id) ? 'off' : 'on'} ${cued.has(t.id) ? 'cued' : ''}`}
                     aria-pressed={!down.has(t.id)}
                     onClick={() => toggleChannel(t.id)}
-                    title={`${cued.has(t.id) ? `${t.name} comes in at the start of the next loop` : `${down.has(t.id) ? 'Bring in' : 'Switch off'} ${t.name}`}${i < 9 ? ` (key ${i + 1})` : ''}`}
+                    title={`${cued.has(t.id) ? `${t.name} ${down.has(t.id) ? 'goes out at the end of this loop' : 'comes in at the start of the next loop'} — press again to keep it as it is` : (down.has(t.id) ? `Bring in ${t.name} at the start of the next loop` : `Switch off ${t.name} at the end of this loop`)}${i < 9 ? ` (key ${i + 1})` : ''}`}
                   >
                     <i style={{ background: t.color }} />
                     {i < 9 && <small>{i + 1}</small>} {t.name}
@@ -1313,7 +1495,7 @@ export function VideoStudio() {
                   const off = ids.every((id) => down.has(id));
                   return (
                     <div key={r.group.id} className="video-group">
-                      <button className={`btn small video-ch video-group-key ${off ? 'off' : 'on'} ${ids.some((id) => cued.has(id)) ? 'cued' : ''}`} aria-pressed={!off} onClick={() => toggleMany(ids)} title={off ? `Bring in ${r.group.name} at the start of the next loop` : `Switch off all of ${r.group.name}`}>
+                      <button className={`btn small video-ch video-group-key ${off ? 'off' : 'on'} ${ids.some((id) => cued.has(id)) ? 'cued' : ''}`} aria-pressed={!off} onClick={() => toggleMany(ids)} title={off ? `Bring in ${r.group.name} at the start of the next loop` : `Switch off all of ${r.group.name} at the end of this loop`}>
                         {r.group.name}
                       </button>
                       {keys}
@@ -1375,13 +1557,28 @@ export function VideoStudio() {
             </div>
             {!mime && <p className="import-warn">This browser can’t record video. Try Chrome, Edge or Safari.</p>}
             <div className="video-actions">
-              {busy ? (
+              {rendering !== null ? (
+                <>
+                  <button className="btn" onClick={() => (stopRender.current = true)} title="Stop rendering — nothing is kept">
+                    <Icon name="stop" size={12} /> Stop
+                  </button>
+                  <span className="video-render-progress" title="Rendering — the page may be slow meanwhile">
+                    <i style={{ width: `${Math.round(rendering * 100)}%` }} />
+                    <small>{rendering < 0.005 ? 'Rendering the sound…' : `Rendering ${Math.round(rendering * 100)}%`}</small>
+                  </span>
+                </>
+              ) : finishing !== null ? (
+                <span className="video-render-progress" title="The take is written again as a plain MP4 — steady frames and the clean sound">
+                  <i style={{ width: `${Math.round(finishing * 100)}%` }} />
+                  <small>{finishing < 0.005 ? 'Finishing the MP4…' : `Finishing the MP4 ${Math.round(finishing * 100)}%`}</small>
+                </span>
+              ) : busy ? (
                 <button className="btn" onClick={stopTake} title={stopping !== null ? 'Stops at the end of this loop — press to stop now' : undefined}>
                   <Icon name="stop" size={12} /> {stopping !== null ? 'Stop now' : loops === FREE ? 'Stop' : 'Stop here'}
                 </button>
               ) : (
-                <button className="btn primary" disabled={!mime} onClick={() => void (source === 'app' ? arm() : record())}>
-                  <span className="video-rec-dot" /> {source === 'app' ? 'Go full screen' : result ? 'Record again' : 'Record'}
+                <button className="btn primary" disabled={!mime && !rendered} onClick={() => void (source === 'app' ? arm() : rendered ? render() : record())}>
+                  <span className="video-rec-dot" /> {source === 'app' ? 'Go full screen' : rendered ? (result ? 'Render again' : 'Render') : result ? 'Record again' : 'Record'}
                 </button>
               )}
               {result && !busy && (
@@ -1397,6 +1594,16 @@ export function VideoStudio() {
                 </button>
               )}
             </div>
+            {!busy && (
+              <div className="video-actions video-master">
+                {result && (
+                  <button className="btn small" disabled={!!working} onClick={() => void takeWav()} title="The take’s sound as a 24-bit WAV — exactly as it played (channels in the order they came in), starting on the video’s first frame and just as long">
+                    <Icon name="download" size={12} /> Audio .wav
+                  </button>
+                )}
+                {working && <small className="muted">{working}</small>}
+              </div>
+            )}
             {result && !busy && (
               <button className="btn small ghost" onClick={() => setPhase(phase === 'done' ? 'idle' : 'done')}>
                 {phase === 'done' ? 'Back to the live preview' : 'Show the recorded clip'}

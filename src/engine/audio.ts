@@ -12,7 +12,7 @@ const TICK_MS = 25;
  * and a tempo-synced delay with feedback join them; then pan, the dry mix and the reverb send.
  */
 /** one fade of a channel, and the one it took over from (heard until this one starts) */
-interface Fade {
+export interface Fade {
   from: number;
   to: number;
   t0: number;
@@ -20,7 +20,7 @@ interface Fade {
   prev?: Fade;
 }
 
-function levelAt(f: Fade | undefined, time: number): number {
+export function levelAt(f: Fade | undefined, time: number): number {
   if (!f) return 1;
   if (time < f.t0) return f.prev ? levelAt(f.prev, time) : f.from;
   if (time >= f.t1) return f.to;
@@ -92,8 +92,49 @@ const WAVE_LEVEL: Record<OscWave, number> = { sine: 1, triangle: 0.95, sawtooth:
 /** the top bar's Volume (0…1, default 0.8) → the master gain: a gentle curve, so the slider's lower half stays useful */
 export const masterLevel = (v: number | undefined) => Math.pow(Math.min(1, Math.max(0, v ?? 0.8)), 1.5) / Math.pow(0.8, 1.5) * 0.8;
 
+/**
+ * A video render's clock: while the engine has one, what the picture reads — where the song is, each
+ * channel's level, the sound's waveform and spectrum — comes from it, not from what is playing.
+ */
+export interface VirtualClock {
+  position(): number | null;
+  levelOf(trackId: string): number;
+  waveform(out: Float32Array<ArrayBuffer>): boolean;
+  spectrum(out: Uint8Array<ArrayBuffer>): boolean;
+  sampleRate: number;
+}
+
+/** what a take's plan is, for rendering it offline (see AudioEngine.renderOffline) */
+export interface OfflinePlan {
+  /** seconds of silence before the first beat */
+  lead: number;
+  /** the beat the music stops on (nothing starts from it on) */
+  endBeat: number;
+  /** how long the sound rings out after it, fading to silence (seconds) */
+  ring: number;
+  /** seconds after the ring, in the file */
+  tail: number;
+  /** channels' levels: where each one starts (0 off, 1 on — left out: on) and the beats it switches at */
+  levels: Map<string, { start: number; changes: { beat: number; to: number }[] }>;
+  sampleRate?: number;
+}
+
+/** a take rendered offline: its sound, and the clock the picture needs to follow it */
+export interface OfflineTake {
+  buffer: AudioBuffer;
+  /** the audio time of a beat, and back */
+  timeAt(beat: number): number;
+  beatAt(time: number): number;
+  fades: Map<string, Fade>;
+  /** the time the music starts and stops (the ring follows) */
+  start: number;
+  stop: number;
+}
+
 export class AudioEngine {
   private ctx: AudioContext | null = null;
+  /** while a video renders: the picture's clock (see VirtualClock) */
+  virtual: VirtualClock | null = null;
   private master!: GainNode;
   /** after the master volume: where the whole sound is faded out at the end of a recording */
   private end!: GainNode;
@@ -126,7 +167,11 @@ export class AudioEngine {
 
   private ensure(): AudioContext {
     if (this.ctx) return this.ctx;
-    const ctx = new AudioContext({ latencyHint: 'interactive' });
+    return this.build(new AudioContext({ latencyHint: 'interactive' }));
+  }
+
+  /** the mixing desk, in `ctx` (a live context — or an offline one, for rendering a take) */
+  private build(ctx: AudioContext): AudioContext {
     this.ctx = ctx;
 
     const comp = ctx.createDynamicsCompressor();
@@ -331,6 +376,7 @@ export class AudioEngine {
    * the next loop appears exactly as the playhead wraps, not a moment before it.
    */
   levelOf(trackId: string): number {
+    if (this.virtual) return this.virtual.levelOf(trackId);
     const ctx = this.ctx;
     return levelAt(this.fades.get(trackId), ctx ? ctx.currentTime - (ctx.outputLatency || 0) : 0);
   }
@@ -390,6 +436,7 @@ export class AudioEngine {
 
   /** Current beat position (since play started), or null when stopped. */
   position(): number | null {
+    if (this.virtual) return this.virtual.position();
     if (!this.playing || !this.ctx) return null;
     const beat = this.beatAt(this.ctx.currentTime - (this.ctx.outputLatency || 0));
     return beat >= this.lastBeat ? null : Math.max(0, beat);
@@ -549,6 +596,80 @@ export class AudioEngine {
     }
     // silence glide voices whose track was muted, removed or switched back to notes
     for (const id of [...this.glides.keys()]) if (!live.has(id)) this.killGlide(id, 0.15);
+  }
+
+  // ---------- a take rendered offline, as fast as the machine can: no live timing to miss ----------
+
+  /**
+   * The sound of a take — `project` from its first beat to `plan.endBeat`, each channel switched as the
+   * plan says, ringing out at the end — rendered offline: exactly what playing it would sound like, with no
+   * dropped buffer or late note however busy the machine is.
+   */
+  static async renderOffline(project: Project, plan: OfflinePlan): Promise<OfflineTake> {
+    const e = new AudioEngine();
+    const sr = plan.sampleRate ?? 48_000;
+    const secPerBeat = 60 / project.song.bpm;
+    const stop = plan.lead + plan.endBeat * secPerBeat;
+    const length = Math.ceil((stop + plan.ring + plan.tail) * sr);
+    const ctx = new OfflineAudioContext({ numberOfChannels: 2, length, sampleRate: sr });
+    // the engine only needs what both kinds of context have (an offline one never plays, resumes or streams)
+    e.build(ctx as unknown as AudioContext);
+    e.setProject(project);
+    e.originTime = plan.lead;
+    e.originBeat = 0;
+    e.scheduledBeat = 0;
+    e.playing = true;
+    e.lastBeat = plan.endBeat;
+    // each channel's switches, as fades a hair long (as the studio's own: no clicks, no fades heard)
+    for (const [id, lv] of plan.levels) {
+      let f: Fade = { from: lv.start, to: lv.start, t0: 0, t1: 0.001 };
+      for (const c of lv.changes) {
+        const t0 = e.timeAt(c.beat);
+        f = { from: levelAt(f, t0), to: c.to, t0, t1: t0 + 0.006, prev: f };
+      }
+      e.fades.set(id, f);
+    }
+    // the whole take, a little at a time, as it would be scheduled live
+    for (let from = 0; from < plan.endBeat; from += 4) e.scheduleSpan(from, Math.min(plan.endBeat, from + 4));
+    // every switch of a channel, on its strip (a strip made before them knows only the last)
+    for (const [id, b] of e.buses) {
+      const lv = plan.levels.get(id);
+      if (!lv) continue;
+      const g = b.fade.gain;
+      g.cancelScheduledValues(0);
+      g.setValueAtTime(lv.start, 0);
+      let level = lv.start;
+      for (const c of lv.changes) {
+        const t0 = e.timeAt(c.beat);
+        g.setValueAtTime(level, t0);
+        g.linearRampToValueAtTime(c.to, t0 + 0.006);
+        level = c.to;
+      }
+    }
+    // the end: gliding voices let go, and everything rings out, fading smoothly to silence
+    for (const v of e.glides.values()) v.amp.gain.setTargetAtTime(0, stop, 0.06);
+    e.end.gain.setValueAtTime(1, stop);
+    e.end.gain.setValueCurveAtTime(FADE_CURVE, stop, plan.ring);
+    const buffer = await ctx.startRendering();
+    return { buffer, timeAt: (b) => e.timeAt(b), beatAt: (t) => e.beatAt(t), fades: e.fades, start: plan.lead, stop };
+  }
+
+  // ---------- a video take's sound, at full resolution, for a WAV to master ----------
+
+  private videoTap: AudioTap | null = null;
+  private videoTapFrom = 0;
+  /** start keeping the whole mix as heard (what the video records), in floats */
+  async startVideoTap() {
+    const ctx = this.ensure();
+    this.videoTap ??= new AudioTap(ctx, true);
+    await this.videoTap.connect(this.end);
+    this.videoTap.start();
+    this.videoTapFrom = ctx.currentTime;
+  }
+  /** stop it: everything since it started */
+  async stopVideoTap() {
+    if (!this.videoTap || !this.ctx) return null;
+    return this.videoTap.stopFloat(this.videoTapFrom, this.ctx.currentTime);
   }
 
   // ---------- jam takes: record what plays ----------
@@ -902,6 +1023,7 @@ export class AudioEngine {
   }
 
   waveform(out: Float32Array<ArrayBuffer>): boolean {
+    if (this.virtual) return this.virtual.waveform(out);
     if (!this.ctx) return false;
     this.analyser.getFloatTimeDomainData(out);
     return true;
@@ -909,6 +1031,7 @@ export class AudioEngine {
 
   /** the output's spectrum right now, 0 – 255 per bin (bin i ≈ i × sampleRate / 2048 Hz); false before any sound */
   spectrum(out: Uint8Array<ArrayBuffer>): boolean {
+    if (this.virtual) return this.virtual.spectrum(out);
     if (!this.ctx) return false;
     this.analyser.getByteFrequencyData(out);
     return true;
@@ -916,6 +1039,7 @@ export class AudioEngine {
 
   /** the output's sample rate, for reading the spectrum's bins as frequencies */
   get sampleRate(): number {
+    if (this.virtual) return this.virtual.sampleRate;
     return this.ctx?.sampleRate ?? 48000;
   }
 

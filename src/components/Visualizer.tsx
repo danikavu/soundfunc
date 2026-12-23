@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { frames, nowSec, setDraw } from './frameDriver';
 import { engine } from '../engine/audio';
 import { SCALES, chordName, limitPitch, midiToName, valueToPitch } from '../engine/music';
 import { BEATS_PER_BAR, audibleTracks, harmonyAt, isDrum, patternBeats, renderTrack, scaleLength, songBeats, stretchOf, transposeOf, voiceLabel, type Note, type Song, type Track, type TrackRender } from '../engine/project';
@@ -17,7 +18,7 @@ const BACKDROP_KEY = 'sf.scoreBackdrop';
 function loadBackdrop(): BackdropStyle {
   try {
     // Halo, since retired, became Waves
-    const v = localStorage.getItem(BACKDROP_KEY)?.replace(/^halo$/, 'waves');
+    const v = localStorage.getItem(BACKDROP_KEY);
     return BACKDROP_STYLES.some((b) => b.value === v) ? (v as BackdropStyle) : 'off';
   } catch {
     return 'off';
@@ -555,7 +556,7 @@ export function Visualizer({ stage }: { stage?: VizStage } = {}) {
   const pixels = useRef<Pixelator | null>(null);
   /** what the last frame drew, for the backdrop: where the music sits, the playhead's x, and what sounds where */
   const live = useRef<Pick<BackdropFrame, 'area' | 'playX' | 'sparks'>>({ area: { x0: 0, x1: 1, y0: 0, y1: 1 }, playX: null, sparks: [] });
-  /** the next backdrop round the list (or the one before): Off → Waves → Phase → EQ → Sono → Life → Julia → Snake → Off */
+  /** the next backdrop round the list (or the one before): Off → EQ → Sono → Life → Off */
   const cycleBackdrop = (by = 1) =>
     setBackdropState((b) => {
       const n = BACKDROP_STYLES.length;
@@ -748,8 +749,13 @@ export function Visualizer({ stage }: { stage?: VizStage } = {}) {
     let raf = 0;
     const wave = new Float32Array(2048);
     const spectrum = new Uint8Array(1024);
+    // live it draws itself every animation frame; while a video renders, the renderer asks for each frame
     const draw = () => {
       raf = requestAnimationFrame(draw);
+      if (frames.rendering) return;
+      paint();
+    };
+    const paint = () => {
       const pos = engine.position();
       // repeating exactly, every pass is the first one
       const nowPass = pos === null || !(songTotal > 0) || project.song.repeat === 'exact' ? 0 : Math.floor(pos / songTotal + 1e-9);
@@ -787,12 +793,8 @@ export function Visualizer({ stage }: { stage?: VizStage } = {}) {
           wave: heard ? wave : null,
           spectrum: heard ? spectrum : null,
           sampleRate: engine.sampleRate,
-          bpm: project.song.bpm,
-          playing: pos !== null,
-          chord: harmonyAt(project.song, offset + (pos === null ? 0 : pos % score.total)),
-          scaleLen: scaleLength(project.song),
           tracks: [...score.melodic, ...score.drums].map((it) => it.track),
-          now: performance.now() / 1000,
+          now: nowSec(),
           cell: PIXEL,
         };
         // glow is measured in the small canvas's pixels: scale it down with them
@@ -859,7 +861,7 @@ export function Visualizer({ stage }: { stage?: VizStage } = {}) {
         /** swell: how much what sounds grows and quakes */
         const swell = stageRef.current?.swell ?? 0;
         const lowness = (y: number) => Math.max(0, Math.min(1, (y - padT) / (H - padB - padT)));
-        const nowT = performance.now() / 1000;
+        const nowT = nowSec();
 
         // raked sand: one line per in-scale pitch, the root a little darker (a video is left clear)
         if (melodic.length && !stageRef.current) {
@@ -971,7 +973,7 @@ export function Visualizer({ stage }: { stage?: VizStage } = {}) {
         };
         /** sparks are drawn over every note, after them all */
         const fuses: (() => void)[] = [];
-        const now = performance.now() / 1000;
+        const now = nowSec();
 
         for (const { track, notes, glide } of melodic) {
           if (levelOf(track.id) < 0.02) continue;
@@ -1171,7 +1173,7 @@ export function Visualizer({ stage }: { stage?: VizStage } = {}) {
         const swellFn = stageRef.current?.swell ?? 0;
         const hotFn: [number, number][] = [];
         const fnPlay = pos === null ? null : pos % fnFull.total;
-        const fnNow = performance.now() / 1000;
+        const fnNow = nowSec();
         const flush = () => {
           if (runSilent) glowLine(g, run, P.ink3, selected.color, { width: 0.8, glow: 0, alpha: 0.4 });
           else glowLine(g, run, P.ink, selected.color, { width: 1.1, glow: 1 });
@@ -1255,7 +1257,7 @@ export function Visualizer({ stage }: { stage?: VizStage } = {}) {
           // the spark burns while a note of this channel sounds (a glide: while its curve does)
           const own = [...score.melodic, ...score.drums].find((it) => it.track.id === selected.id);
           const sounding = glide ? fnFull.vel[i] >= 0.01 : !!own?.notes.some((nt) => beat >= nt.beat && beat < nt.beat + Math.max(nt.duration, 0.05));
-          if (sounding && levelOf(selected.id) >= 0.02) sparkHead(g, x, y, performance.now() / 1000, 7, selected.color, 1.15);
+          if (sounding && levelOf(selected.id) >= 0.02) sparkHead(g, x, y, nowSec(), 7, selected.color, 1.15);
           else {
             // silent here: the fuse waits, unlit
             g.fillStyle = P.accent;
@@ -1269,7 +1271,11 @@ export function Visualizer({ stage }: { stage?: VizStage } = {}) {
       }
     };
     raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
+    const unoffer = stageRef.current ? setDraw('viz', paint) : () => undefined;
+    return () => {
+      cancelAnimationFrame(raf);
+      unoffer();
+    };
   }, [mode, score, fnFull, fnRange, selected, project.song, offset, drawIn, showLine]);
 
   const hit = (e: React.MouseEvent) => {
@@ -1442,7 +1448,7 @@ export function Visualizer({ stage }: { stage?: VizStage } = {}) {
             className={backdrop !== 'off' ? 'on' : ''}
             aria-pressed={backdrop !== 'off'}
             onClick={(e) => cycleBackdrop(e.shiftKey ? -1 : 1)}
-            title={`Backdrop: ${BACKDROP_STYLES.find((b) => b.value === backdrop)!.hint} — click for the next (Off, Waves, Phase, EQ, Sono, Life, Julia, Snake), ⇧-click for the one before`}
+            title={`Backdrop: ${BACKDROP_STYLES.find((b) => b.value === backdrop)!.hint} — click for the next (Off, EQ, Sono, Life), ⇧-click for the one before`}
             aria-label="Backdrop"
           >
             <Icon name="wave" size={13} />
